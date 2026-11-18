@@ -9,22 +9,24 @@ def build_vanilla_prompt(text: str) -> str:
 
 
 def build_enriched_prompt(text: str, level: str, class_names: dict, parent: dict) -> list[str]:
-    """Return full leaf-to-root prompts for every leaf below this class.
+    """Enrich a class with each immediate child, in class_names order.
 
-    Levels are basic (root), subordinate (middle), and fine_grained (leaf).
-    Leaf order follows class_names, and each leaf contributes exactly once.
+    Leaves use their own photo prompt. Each non-leaf contributes one prompt
+    per direct child, without including ancestors or deeper descendants.
     """
-    if level not in class_names or text not in class_names[level]:
+    child_levels = {"basic": "subordinate", "subordinate": "fine_grained"}
+    if level not in ("basic", "subordinate", "fine_grained") or text not in class_names.get(level, []):
         raise ValueError(f"Unknown class {text!r} at level {level!r}")
-    prompts = []
-    for leaf in class_names["fine_grained"]:
-        middle = parent["fine_grained"][leaf]
-        root = parent["subordinate"][middle]
-        path = {"fine_grained": leaf, "subordinate": middle, "basic": root}
-        if path[level] == text:
-            prompts.append(f"a {leaf}, which is a {middle}, which is a {root}")
+    if level == "fine_grained":
+        return [f"A photo of {text}."]
+    child_level = child_levels[level]
+    prompts = [
+        f"A photo of {text}, specifically {child}."
+        for child in class_names[child_level]
+        if parent[child_level][child] == text
+    ]
     if not prompts:
-        raise ValueError(f"Class {text!r} has no fine-grained descendants")
+        raise ValueError(f"Class {text!r} has no immediate children")
     return prompts
 
 
