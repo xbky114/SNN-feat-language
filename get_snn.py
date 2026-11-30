@@ -1,10 +1,11 @@
-"""Convert a CLIP visual tower to an SNN artifact."""
+"""Calibrate a detector backbone on one dataset and save its ECMT artifact."""
 from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-from dataloader import DATASETS, build_dataloader
-from to_snn import convert_clip, load_conversion_params
+from dataloader import DATASETS, build_calibration_loader
+from detectors import get_detector
+from to_snn import convert_visual, load_conversion_params
 from to_snn.prototype import SNNArtifact
 
 
@@ -35,28 +36,31 @@ def save_conversion_result(result, output):
         print(f"saved {info_path.resolve()}")
 
 def main():
-    p = argparse.ArgumentParser(description="Convert an OpenAI CLIP visual tower to SNN")
+    p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--dataset", required=True, choices=DATASETS)
-    p.add_argument("--data", required=True, help="Dataset root directory used for calibration")
-    p.add_argument("--clip", required=True, help="CLIP backend name, e.g. openai_rn50")
-    p.add_argument("--meth", required=True, help="Conversion method, e.g. DCGS")
-    p.add_argument("--params", required=True, help="YAML file containing conversion parameters")
-    p.add_argument("--output", default="snn_mth_var_channel.pt")
-    p.add_argument("--batch-size", type=int, default=128)
-    p.add_argument("--workers", type=int, default=4)
-    p.add_argument("--device", default="cpu", help="Device used to load and convert the ANN")
-    a = p.parse_args()
-    params = load_conversion_params(a.params, a.meth)
-    # The bundled RN50 preprocessing uses 224px inputs.  convert_clip loads
-    # the requested adapter and dispatches the requested conversion method.
-    calibration = build_dataloader(a.dataset, a.data, batch_size=a.batch_size,
-                                   image_size=224, num_workers=a.workers)
-    # Reuse the public factory API; it loads the named adapter and dispatches
-    # the requested conversion method.  The already-created calibration loader
-    # is image-only by construction.
-    result = convert_clip(a.clip, a.meth, params, dataloader=calibration,
-                          device=a.device)
-    save_conversion_result(result, a.output)
+    p.add_argument("--calibration-dir", "--data", dest="calibration_dir", required=True,
+                   help="Directory containing this dataset's calibration images")
+    p.add_argument("--detector", default="owlvit-base-patch16")
+    p.add_argument("--checkpoint", help="Local detector checkpoint directory or Hub model ID")
+    p.add_argument("--meth", choices=["ECMT"], default="ECMT")
+    p.add_argument("--params", required=True, help="ECMT parameters in YAML format")
+    p.add_argument("--output", type=Path, help="Defaults to <dataset>_ecmt.pt")
+    p.add_argument("--batch-size", type=int, default=1)
+    p.add_argument("--workers", type=int, default=0)
+    p.add_argument("--device", default="cpu")
+    args = p.parse_args()
+    params = load_conversion_params(args.params, args.meth)
+    model = get_detector(args.detector, device=args.device, checkpoint=args.checkpoint).eval()
+    loader = build_calibration_loader(args.calibration_dir, model.preprocess,
+                                      batch_size=args.batch_size, num_workers=args.workers)
+    artifact, info = convert_visual(model, args.meth, params, loader)
+    checkpoint = args.checkpoint
+    if checkpoint and Path(checkpoint).is_dir():
+        checkpoint = str(Path(checkpoint).resolve())
+    artifact.metadata.update(dataset=args.dataset, detector=args.detector, checkpoint=checkpoint)
+    info.update(artifact.metadata, calibration_dir=str(Path(args.calibration_dir).resolve()))
+    save_conversion_result((artifact, info), args.output or Path(f"{args.dataset}_ecmt.pt"))
+
 
 if __name__ == "__main__":
     main()

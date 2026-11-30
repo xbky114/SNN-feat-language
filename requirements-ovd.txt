@@ -1,0 +1,6 @@
+torch>=2.1
+transformers==4.37.2
+pillow
+numpy<2
+pycocotools>=2.0.7
+PyYAML

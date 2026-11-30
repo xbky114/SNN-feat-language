@@ -25,11 +25,12 @@ class SNNArtifact(nn.Module):
     def save(self, path):
         torch.save(self._checkpoint(), Path(path))
 
-    def __init__(self, model, conversion_params=None, conversion_plan=None):
+    def __init__(self, model, conversion_params=None, conversion_plan=None, metadata=None):
         super().__init__()
         self.model = model
         self.conversion_params = conversion_params
         self.conversion_plan = conversion_plan
+        self.metadata = dict(metadata or {})
 
     def forward(self, x):
         return self.model(x)
@@ -37,10 +38,11 @@ class SNNArtifact(nn.Module):
     def _checkpoint(self):
         return {'visual_model': self.model,
                 'conversion_params': self.conversion_params,
-                'conversion_plan': self.conversion_plan}
+                'conversion_plan': self.conversion_plan,
+                'metadata': self.metadata}
 
     @classmethod
     def load(cls, path, map_location='cpu'):
         payload = torch.load(path, map_location=map_location, weights_only=False)
         return cls(payload['visual_model'], payload.get('conversion_params'),
-                   payload.get('conversion_plan')).eval()
+                   payload.get('conversion_plan'), payload.get('metadata')).eval()
