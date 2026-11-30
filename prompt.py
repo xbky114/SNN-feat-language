@@ -1,47 +1,72 @@
-"""Prompt construction for fixed three-level datasets."""
+"""Build per-category text embeddings in the dataset's released vocabulary order."""
+from collections import defaultdict
+
+import torch
+import torch.nn.functional as F
 
 
-def build_vanilla_prompt(text: str) -> str:
-    """Build the default photo prompt."""
-    if not isinstance(text, str) or not text.strip():
-        raise ValueError("text must be a non-empty string")
-    return f"a photo of {text}"
+PROMPT_STRATEGIES = ("basic", "shine", "children")
 
 
-def build_enriched_prompt(text: str, level: str, class_names: dict, parent: dict) -> list[str]:
-    """Enrich a class with each immediate child, in class_names order.
-
-    Leaves use their own photo prompt. Each non-leaf contributes one prompt
-    per direct child, without including ancestors or deeper descendants.
-    """
-    child_levels = {"basic": "subordinate", "subordinate": "fine_grained"}
-    if level not in ("basic", "subordinate", "fine_grained") or text not in class_names.get(level, []):
-        raise ValueError(f"Unknown class {text!r} at level {level!r}")
-    if level == "fine_grained":
-        return [f"A photo of {text}."]
-    child_level = child_levels[level]
-    prompts = [
-        f"A photo of {text}, specifically {child}."
-        for child in class_names[child_level]
-        if parent[child_level][child] == text
-    ]
-    if not prompts:
-        raise ValueError(f"Class {text!r} has no immediate children")
-    return prompts
+def _encode(model, sentences):
+    # Bound text-encoder activations for the full iNatLoc vocabularies.
+    return torch.cat([model.encode_text(sentences[start:start + 64])
+                      for start in range(0, len(sentences), 64)])
 
 
-def encode_enriched_prompts(model, dataset, device):
-    """Encode normalized prompt ensembles, yielding one vector per class."""
-    import torch
+def _shine(model, dataset):
+    levels = list(dataset.categories)
+    sentences = []
+    descendants = {level: defaultdict(list) for level in levels}
+    for leaf in dataset.categories[levels[-1]]:
+        path = dataset.paths[leaf]
+        names = []
+        for level, class_id in zip(levels, path):
+            names.append(dataset.categories[level][class_id])
+            descendants[level][class_id].append(len(sentences))
+        sentences.append("a " + ", which is a ".join(reversed(names)))
 
+    # SHiNe weights every descendant leaf equally, averaging raw projections.
+    leaf_features = _encode(model, sentences)
     result = {}
-    for level, names in dataset.class_names.items():
-        embeddings = []
-        for name in names:
-            prompts = build_enriched_prompt(name, level, dataset.class_names, dataset.parent)
-            features = model.encode_text(model.tokenize(prompts).to(device))
-            features = features / features.norm(dim=-1, keepdim=True)
-            mean = features.mean(dim=0)
-            embeddings.append(mean / mean.norm())
-        result[level] = torch.stack(embeddings)
+    for level, classes in dataset.categories.items():
+        means = [leaf_features[descendants[level][class_id]].mean(0) for class_id in classes]
+        result[level] = F.normalize(torch.stack(means), dim=-1)
     return result
+
+
+def _children(model, dataset):
+    levels = list(dataset.categories)
+    result = {}
+    for index, level in enumerate(levels):
+        child_names = defaultdict(list)
+        if index + 1 < len(levels):
+            child_level = levels[index + 1]
+            for child_id, name in dataset.categories[child_level].items():
+                child_names[dataset.parent[child_level][child_id]].append(name)
+
+        sentences, counts = [], []
+        for class_id, name in dataset.categories[level].items():
+            children = child_names[class_id]
+            prompts = [f"a {name}, specifically {child}" for child in children] or [f"a {name}"]
+            sentences.extend(prompts)
+            counts.append(len(prompts))
+        features = F.normalize(_encode(model, sentences), dim=-1)
+        means = [group.mean(0) for group in features.split(counts)]
+        result[level] = F.normalize(torch.stack(means), dim=-1)
+    return result
+
+
+@torch.no_grad()
+def encode_prompts(model, dataset, strategy):
+    """Return a [categories, text dimensions] unit-vector matrix per level."""
+    if strategy == "basic":
+        return {
+            level: F.normalize(_encode(model, [f"a {name}" for name in names.values()]), dim=-1)
+            for level, names in dataset.categories.items()
+        }
+    if strategy == "shine":
+        return _shine(model, dataset)
+    if strategy == "children":
+        return _children(model, dataset)
+    raise ValueError(f"Unknown prompt strategy {strategy!r}")
