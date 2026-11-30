@@ -1,5 +1,0 @@
-neuron: MTH # IF / MTH
-time_steps: 256
-threshold_mode: var # 99.9 / var
-threshold_level: channel # layer / channel / neuron
-num_thresholds: 4

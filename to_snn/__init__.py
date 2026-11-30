@@ -6,8 +6,6 @@ import yaml
 
 from .prototype import SNNArtifact, ConversionPlan, ConversionTarget
 from .coding import CODING
-from .DCGS import convert
-from CLIPs import get_clip
 
 
 def load_conversion_params(path, method):
@@ -40,16 +38,13 @@ def load_conversion_params(path, method):
         raise ValueError(f'unknown conversion parameter(s): {", ".join(unknown)}')
     return params_type(**values)
 
-def convert_clip(clip, conversion_method, params, dataloader=None, **kwargs):
-    """Return an artifact, or ``(artifact, optional JSON-serializable info)``.
+def convert_visual(detector, conversion_method, params, dataloader):
+    """Dispatch conversion on the adapter's visual backbone alone."""
+    method = importlib.import_module(f'to_snn.{conversion_method}')
+    return method.convert(
+        detector.visual, detector.conversion_plan(), params, calibration_loader=dataloader
+    )
 
-    The selected method owns its return value; the first item of a multiple
-    output result must always be an SNNArtifact.
-    """
-    loaded = get_clip(clip, **kwargs)
-    plan = loaded.conversion_plan()
-    method = __import__(f'to_snn.{conversion_method}', fromlist=['convert'])
-    return method.convert(getattr(loaded, loaded.to_be_converted), plan, params, calibration_loader=dataloader)
 
 def load_artifact(path, map_location='cpu'):
     return SNNArtifact.load(path, map_location=map_location)

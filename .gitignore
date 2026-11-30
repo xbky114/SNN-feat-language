@@ -236,3 +236,9 @@ tests/
 *.csv
 *.txt
 *.log
+
+# Keep the OVD regression suite and its runtime dependency manifest.
+!/tests/
+/tests/*
+!/tests/test_ovd*.py
+!/requirements-ovd.txt

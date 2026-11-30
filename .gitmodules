@@ -1,15 +1,9 @@
-[submodule "CLIP"]
-	path = CLIP
-	url = https://github.com/openai/CLIP.git
-[submodule "ANN-to-SNN-DCGS"]
-	path = ANN-to-SNN-DCGS
-	url = https://github.com/h-z-h-cell/ANN-to-SNN-DCGS.git
-[submodule "FreeGrainLearning"]
-	path = FreeGrainLearning
-	url = https://github.com/pseulki/FreeGrainLearning.git
 [submodule "Transformer-to-SNN-ECMT"]
 	path = Transformer-to-SNN-ECMT
 	url = https://github.com/h-z-h-cell/Transformer-to-SNN-ECMT.git
-[submodule "SpikeCLIP"]
-	path = SpikeCLIP
-	url = https://github.com/xbky114/SpikeCLIP.git
+[submodule "shine"]
+	path = shine
+	url = https://github.com/naver/shine.git
+[submodule "scenic"]
+	path = scenic
+	url = https://github.com/google-research/scenic.git
