@@ -149,3 +149,14 @@ def test_saved_conversion_pairs_only_with_its_source_checkpoint(checkpoint, tmp_
     changed.save_pretrained(relocated)
     with pytest.raises(ValueError, match="checkpoint"):
         pair_with_relocated_checkpoint()
+
+
+def test_convert_visual_preserves_artifact_only_return(checkpoint, monkeypatch):
+    from to_snn import ECMT, SNNArtifact, convert_visual
+
+    _, _, path = checkpoint
+    detector = get_detector("owlvit-base-patch16", "cpu", checkpoint=path)
+    artifact = SNNArtifact(torch.nn.Identity())
+    monkeypatch.setattr(ECMT, "convert", lambda *args, **kwargs: artifact)
+    assert convert_visual(detector, "ECMT", None, []) is artifact
+    assert artifact.metadata["checkpoint_sha256"] == detector.checkpoint_fingerprint()
