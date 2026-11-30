@@ -4,7 +4,7 @@ import argparse
 import json
 from pathlib import Path
 from dataloader import DATASETS, build_calibration_loader
-from detectors import get_detector
+from detectors import DETECTORS, get_detector
 from to_snn import convert_visual, load_conversion_params
 from to_snn.prototype import SNNArtifact
 
@@ -40,26 +40,22 @@ def main():
     p.add_argument("--dataset", required=True, choices=DATASETS)
     p.add_argument("--calibration-dir", "--data", dest="calibration_dir", required=True,
                    help="Directory containing this dataset's calibration images")
-    p.add_argument("--detector", default="owlvit-base-patch16")
-    p.add_argument("--checkpoint", help="Local detector checkpoint directory or Hub model ID")
+    p.add_argument("--detector", choices=DETECTORS, default="owlvit-base-patch16")
     p.add_argument("--meth", choices=["ECMT"], default="ECMT")
     p.add_argument("--params", required=True, help="ECMT parameters in YAML format")
-    p.add_argument("--output", type=Path, help="Defaults to <dataset>_ecmt.pt")
+    p.add_argument("--output", type=Path, help="Defaults to <dataset>_<detector>_ecmt.pt")
     p.add_argument("--batch-size", type=int, default=1)
     p.add_argument("--workers", type=int, default=0)
     p.add_argument("--device", default="cpu")
     args = p.parse_args()
     params = load_conversion_params(args.params, args.meth)
-    model = get_detector(args.detector, device=args.device, checkpoint=args.checkpoint).eval()
+    model = get_detector(args.detector, device=args.device).eval()
     loader = build_calibration_loader(args.calibration_dir, model.preprocess,
                                       batch_size=args.batch_size, num_workers=args.workers)
     artifact, info = convert_visual(model, args.meth, params, loader)
-    checkpoint = args.checkpoint
-    if checkpoint and Path(checkpoint).is_dir():
-        checkpoint = str(Path(checkpoint).resolve())
-    artifact.metadata.update(dataset=args.dataset, detector=args.detector, checkpoint=checkpoint)
+    artifact.metadata.update(dataset=args.dataset, detector=args.detector)
     info.update(artifact.metadata, calibration_dir=str(Path(args.calibration_dir).resolve()))
-    save_conversion_result((artifact, info), args.output or Path(f"{args.dataset}_ecmt.pt"))
+    save_conversion_result((artifact, info), args.output or Path(f"{args.dataset}_{args.detector}_ecmt.pt"))
 
 
 if __name__ == "__main__":

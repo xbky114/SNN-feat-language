@@ -11,10 +11,6 @@ from .base import DetectorAdapter
 from .owlvit_visual import DenseVision
 
 
-DEFAULT_CHECKPOINT = "google/owlvit-base-patch16"
-DEFAULT_REVISION = "4b420debb9c806fc4caf9ecc8efb72208c0db892"
-
-
 class ScenicPreprocess:
     """Resize with TF's half-pixel bilinear convention, pad bottom/right, normalize."""
 
@@ -37,8 +33,9 @@ class ScenicPreprocess:
 
 
 class OwlViTDetector(DetectorAdapter):
-    def __init__(self, model, tokenizer):
+    def __init__(self, model, tokenizer, name):
         super().__init__()
+        self.name = name
         self.config = config = model.config
         self.visual = DenseVision(model.owlvit.vision_model)
         self.preprocess = ScenicPreprocess(config.vision_config.image_size)
@@ -83,7 +80,7 @@ class OwlViTDetector(DetectorAdapter):
         return digest.hexdigest()
 
     def conversion_plan(self):
-        return self.visual.conversion_plan()
+        return self.visual.conversion_plan(self.name)
 
     def encode_text(self, texts):
         tokens = self.tokenizer(texts, padding="max_length", truncation=True,
@@ -99,11 +96,10 @@ class OwlViTDetector(DetectorAdapter):
         return boxes, regions, logits
 
 
-def load_owlvit(device, checkpoint=None):
+def load_owlvit(name, revision, device):
     from transformers import CLIPTokenizer, OwlViTForObjectDetection
 
-    location = checkpoint or DEFAULT_CHECKPOINT
-    revision = DEFAULT_REVISION if location == DEFAULT_CHECKPOINT else None
+    location = f"google/{name}"
     model = OwlViTForObjectDetection.from_pretrained(location, revision=revision)
     tokenizer = CLIPTokenizer.from_pretrained(location, revision=revision)
-    return OwlViTDetector(model, tokenizer).to(device).eval()
+    return OwlViTDetector(model, tokenizer, name).to(device).eval()

@@ -8,7 +8,7 @@ import torch
 
 from dataloader import DATASETS, build_dataloader
 from detection_metrics import DetectionMetrics
-from detectors import get_detector
+from detectors import DETECTORS, get_detector
 from prompt import PROMPT_STRATEGIES, encode_prompts
 
 
@@ -36,8 +36,7 @@ def evaluation_parser(description):
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--dataset", choices=DATASETS, required=True)
     parser.add_argument("--data", required=True, help="Root of the released SHiNe dataset")
-    parser.add_argument("--detector", default="owlvit-base-patch16")
-    parser.add_argument("--checkpoint", help="Local detector checkpoint directory or Hub model ID")
+    parser.add_argument("--detector", choices=DETECTORS, default="owlvit-base-patch16")
     parser.add_argument("--prompt", choices=PROMPT_STRATEGIES, default="basic")
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--batch-size", type=int, default=1)
@@ -47,14 +46,14 @@ def evaluation_parser(description):
 
 
 def load_experiment(args):
-    detector = get_detector(args.detector, device=args.device, checkpoint=args.checkpoint).eval()
+    detector = get_detector(args.detector, device=args.device).eval()
     loader = build_dataloader(args.dataset, args.data, detector.preprocess,
                               batch_size=args.batch_size, num_workers=args.workers)
     return detector, loader
 
 
 def save_metrics(args, result):
-    summary = {"dataset": args.dataset, "detector": args.detector, "checkpoint": args.checkpoint,
+    summary = {"dataset": args.dataset, "detector": args.detector,
                "prompt": args.prompt, **result}
     args.output_dir.mkdir(parents=True, exist_ok=True)
     (args.output_dir / "metrics.json").write_text(

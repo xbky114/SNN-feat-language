@@ -77,7 +77,7 @@ class DenseVision(nn.Module):
         tokens = self.embeddings(pixels.to(self.embeddings.patch_embedding.weight.dtype))
         return self.post_norm(self.blocks(self.pre_norm(tokens)))
 
-    def conversion_plan(self):
+    def conversion_plan(self, backend):
         per_block = (
             ("norm1", "layernorm"), ("attention.qkv_input", "qkv"),
             ("attention.query", "q"), ("attention.key", "k"), ("attention.value", "v"),
@@ -91,7 +91,7 @@ class DenseVision(nn.Module):
             targets.extend(ConversionTarget(f"blocks.{index}.{path}", kind) for path, kind in per_block)
         targets.append(ConversionTarget("post_norm", "layernorm"))
         return ConversionPlan(tuple(targets), {
-            "backend": "owlvit-base-patch16",
+            "backend": backend,
             "required_kinds": tuple(dict.fromkeys(kind for _, kind in per_block)),
             "expected_paths": tuple(target.path for target in targets),
         })

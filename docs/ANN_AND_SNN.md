@@ -10,30 +10,32 @@
 conda activate llava
 git submodule update --init shine scenic Transformer-to-SNN-ECMT
 python -m pip install -r requirements-ovd.txt
-hf download google/owlvit-base-patch16 --revision 4b420debb9c806fc4caf9ecc8efb72208c0db892 --local-dir weights/owlvit-base-patch16
 ```
+
+可选型号为 `owlvit-base-patch16`（默认）、`owlvit-base-patch32` 和 `owlvit-large-patch14`。三个入口都用 `--detector` 选择型号；首次加载从 Hugging Face 的同名 `google/` 仓库获取固定版本的权重及分词器，此后复用 Hugging Face 缓存。
 
 ## 运行
 
 以下命令假设已按[数据说明](DATASETS.md)解包两个数据集，并分别准备好校准图像目录。两个转换产物从同一份 ANN 检测权重独立校准。示例逐步评测到 T=8，使用率编码。稠密注意力需要较多显存，默认 batch size 为 1。
 
 ```bash
+detector=owlvit-base-patch16
 for dataset in fsod inatloc; do
     python get_snn.py --dataset "$dataset" --calibration-dir "data/calibration/$dataset" \
-        --checkpoint weights/owlvit-base-patch16 --params to_snn/conversion_param_templates/ECMT.yaml \
-        --output "weights/${dataset}_ecmt.pt" --device cuda
+        --detector "$detector" --params to_snn/conversion_param_templates/ECMT.yaml \
+        --output "weights/${dataset}_${detector}_ecmt.pt" --device cuda
     for prompt in basic shine children; do
         python eval_ann.py --dataset "$dataset" --data "data/$dataset" \
-            --checkpoint weights/owlvit-base-patch16 --prompt "$prompt" \
-            --output-dir "results/$dataset/ann/$prompt" --device cuda
+            --detector "$detector" --prompt "$prompt" \
+            --output-dir "results/$dataset/$detector/ann/$prompt" --device cuda
         python eval_snn.py --dataset "$dataset" --data "data/$dataset" \
-            --snn "weights/${dataset}_ecmt.pt" --T 8 --coding rate_coding --prompt "$prompt" \
-            --output-dir "results/$dataset/ecmt/$prompt" --device cuda
+            --detector "$detector" --snn "weights/${dataset}_${detector}_ecmt.pt" --T 8 --coding rate_coding --prompt "$prompt" \
+            --output-dir "results/$dataset/$detector/ecmt/$prompt" --device cuda
     done
 done
 ```
 
-转换会写出视觉产物和同名 JSON 校准报告。SNN 评测默认从产物记录的位置加载配套的 ANN 检测头与文本权重；移动权重后可显式传入 `--checkpoint`。转换时将 ANN 各张量的名称、形状、数据类型和内容，以及模型配置、词表、BPE 合并规则和文本上下文长度纳入 SHA-256 摘要。加载时会校验该摘要，允许使用内容相同的副本。缺少摘要的早期产物需重新转换。每个实验目录中的 `metrics.json` 记录[指标](METRICS.md)，SNN 的 `per_timestep` 按 1 到 T 排列，`final` 对应最后一步。
+转换会写出视觉产物和同名 JSON 校准报告。SNN 评测按型号加载配套的 ANN 检测头与文本权重。转换时将 ANN 各张量的名称、形状、数据类型和内容，以及模型配置、词表、BPE 合并规则和文本上下文长度纳入 SHA-256 摘要。加载时会校验该摘要，允许使用内容相同的副本。缺少摘要的早期产物需重新转换。每个实验目录中的 `metrics.json` 记录[指标](METRICS.md)，SNN 的 `per_timestep` 按 1 到 T 排列，`final` 对应最后一步。
 
 ## 官方权重数值核对
 

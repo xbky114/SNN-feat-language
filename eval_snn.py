@@ -20,9 +20,6 @@ def main():
     for key in ("dataset", "detector"):
         if visual.metadata.get(key) != getattr(args, key):
             parser.error(f"SNN artifact {key} is {visual.metadata.get(key)!r}, expected {getattr(args, key)!r}")
-    # Reuse the original detector checkpoint for text and both heads by default.
-    if args.checkpoint is None:
-        args.checkpoint = visual.metadata.get("checkpoint")
     detector, loader = load_experiment(args)
     model = DetectorWithSNNVisual(detector, visual, CODINGS[args.coding]).eval()
     results = evaluate(model, loader, args.device, args.prompt, args.T)
