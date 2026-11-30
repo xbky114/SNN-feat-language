@@ -45,4 +45,4 @@ done
 | 区域嵌入 | 1.187 × 10⁻⁷ | 8.397 × 10⁻⁶ |
 | 类别 logits | 3.153 × 10⁻⁵ | 7.229 × 10⁻⁴ |
 
-Scenic 源码版本为 `77d19427`，JAX 和 Flax 分别为 0.4.33 和 0.10.0。两端权重均来自同一份 Google HF 检测检查点。仓库中保留一个 patch 的 Scenic 参考输出用于回归测试。设置 `OVD_B16_CHECKPOINT` 后运行 `python -m pytest -q tests` 可同时验证该参考输出与轻量测试。
+Scenic 源码版本为 `77d19427`，JAX 和 Flax 分别为 0.4.33 和 0.10.0。两端权重均来自同一份 Google HF 检测检查点。
