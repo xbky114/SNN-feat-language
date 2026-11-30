@@ -1,43 +1,8 @@
-# Metrics
+# 层级检测指标
 
-评测使用三层标签：
+每个数据集、模型与提示词组合有一份结果。ANN 评测一次，SNN 在每个时间步用该步的视觉读出运行 ANN 检测头。
 
-```text
-basic → subordinate → fine_grained
-```
-
-## Accuracy
-
-每个层级独立进行横向分类。模型对该层级全部类别产生 logits，预测类别与 batch 中对应的真实字符串标签相同则计为正确。
-
-报告：
-
-```text
-accuracy.basic
-accuracy.subordinate
-accuracy.fine_grained
-```
-
-## Selectivity
-
-对每张图片，取其真实 basic、subordinate、fine_grained 类别对应的三个 logits。对三者做比较，最高的层级计为模型选择的语义深度。
-
-报告模型选择各层级的比例：
-
-```text
-selectivity.basic
-selectivity.subordinate
-selectivity.fine_grained
-```
-
-## Semantic depth
-
-对真实路径上的三个 logits 做 softmax，并使用层级权重：
-
-```text
-basic = 0.0
-subordinate = 0.5
-fine_grained = 1.0
-```
-
-每张图片的 semantic depth 是三层概率加权和，最终报告全体样本的平均值。
+- **mAP50** 按层报告。该层的所有类别参与打分，每张图对全部框与类别的组合取分数最高的 300 项。GT 映射到该层后按 COCO bbox AP50 评测，面积取全部范围，每图每类最多 100 项。结果以 0–1 报告。
+- **selectivity** 按层报告。每个有效 GT 独立选择当前时间步 IoU 最大的原始预测框，达到 0.5 即匹配。用同一 patch 的分类投影向量与路径上各类的文本向量计算余弦；最大值对应的层计一票，并列时取最粗层。各层票数除以匹配 GT 总数。
+- **semantic_depth** 对每个匹配 GT 的路径余弦做温度为 1 的 softmax，再以从 0 到 1 等距排列的层级权重求和，最后按 GT 平均。
+- **matched_gt、valid_gt、match_rate** 分别为成功匹配数、有效 GT 数和比例。零匹配时两个语义指标无定义，使用 JSON null。检测指标仍按完整 GT 评测。

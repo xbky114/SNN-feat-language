@@ -1,32 +1,11 @@
-# Prompt
+# OVD 提示词
 
-`prompt.py` 提供两种提示词构建方式：
+`eval_ann.py` 和 `eval_snn.py` 通过 `--prompt` 选择策略，默认 `basic`。以 FSOD 的 fruit 为例：
 
-```python
-from prompt import build_vanilla_prompt, build_enriched_prompt
+| 参数 | 一条示例提示词 | 类别向量 |
+|---|---|---|
+| `basic` | `a fruit` | 编码后归一化 |
+| `shine` | `a watermelon, which is a fruit, which is a food` | 按 SHiNe 的完整叶到根路径编码，对经过目标类的各条路径取原始投影均值，再归一化 |
+| `children` | `a fruit, specifically watermelon` | 对每个直接子类生成一句，逐句归一化后取均值，再归一化；叶类使用 `a {name}` |
 
-build_vanilla_prompt("dog")
-# "a photo of dog"
-
-build_enriched_prompt(text, level, class_names, parent)
-# 返回使用直接子类丰富的提示词列表
-```
-
-`build_vanilla_prompt` 的 `text` 必须为非空字符串。
-
-`build_enriched_prompt` 使用数据集的 `class_names` 和 `parent` 映射。
-层级为 `basic`（根）、`subordinate`（中间）、`fine_grained`（叶子）。
-叶子类别只返回自身的 photo prompt；其他层级为每个直接子类构建一条提示词，不包含祖先或更深层后代。例如：
-
-```text
-labrador: ["A photo of labrador."]
-dog: ["A photo of dog, specifically labrador.",
-      "A photo of dog, specifically poodle."]
-animal: ["A photo of animal, specifically dog.",
-         "A photo of animal, specifically cat."]
-```
-
-评估时逐条归一化 text embedding，取平均，再归一化，得到该类别的 embedding。
-
-`eval_ann.py` 和 `eval_snn.py` 默认使用 vanilla prompt，添加
-`--enriched-prompt` 即启用 enriched prompt ensemble。
+每个类别的文本向量供检测打分、selectivity 和 semantic depth 共用。在官方 B/16 权重下，文本上下文长度为 16 个 token，较长路径的后部可能被截断。
