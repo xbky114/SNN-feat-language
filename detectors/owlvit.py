@@ -4,7 +4,6 @@ import numpy as np
 import torch
 from torch.nn import functional as F
 
-
 from .base import DetectorAdapter
 from .owlvit_visual import DenseVision
 
@@ -28,7 +27,7 @@ class ScenicPreprocess:
 
     def __call__(self, image):
         width, height = self.resized_size(*image.size)
-        rgb = torch.from_numpy(np.array(image.convert("RGB"))).permute(2, 0, 1).float() / 255
+        rgb = torch.from_numpy(np.array(image.convert("RGB"))).permute(2, 0, 1).float() * (1 / 255)
         resized = F.interpolate(rgb[None], size=(height, width), mode="bilinear", align_corners=False)[0]
         padded = F.pad(resized, (0, self.size - width, 0, self.size - height))
         return (padded - self.mean) / self.std
@@ -47,6 +46,10 @@ class OwlViTDetector(DetectorAdapter):
         self.merge_norm = model.layer_norm
         self.class_head = model.class_head
         self.box_head = model.box_head
+        # The original Flax merged_class_token LayerNorm uses its 1e-6
+        # default, and the box MLP uses the tanh approximation of GELU.
+        self.merge_norm.eps = 1e-6
+        self.box_head.gelu.approximate = "tanh"
         grid = config.vision_config.image_size // config.vision_config.patch_size
         self.register_buffer("box_bias", model.compute_box_bias(torch.empty(1, grid, grid, 1)))
 
@@ -60,7 +63,7 @@ class OwlViTDetector(DetectorAdapter):
         device = self.text_projection.weight.device
         rows = [(row + [0] * self.context_length)[:self.context_length] for row in ids]
         tokens = torch.tensor(rows, dtype=torch.long, device=device)
-        pooled = self.text_model(input_ids=tokens).pooler_output
+        pooled = self.text_model(input_ids=tokens, attention_mask=tokens.ne(0)).pooler_output
         return self.text_projection(pooled)
 
     def predict(self, dense_features, text):

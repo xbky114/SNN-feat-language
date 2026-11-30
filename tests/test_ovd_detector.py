@@ -71,3 +71,27 @@ def test_converted_dense_tokens_can_run_unchanged_detection_heads(checkpoint, tm
             torch.testing.assert_close(new, old)
     for before, after in zip(ann, detector.predict(detector.visual(pixels), text)):
         torch.testing.assert_close(before, after)
+
+
+@torch.no_grad()
+def test_released_checkpoint_matches_scenic_on_non_square_image():
+    """Reference from Scenic 77d19427, release 4b420deb, row-major patch 1137."""
+    import os
+
+    path = os.environ.get("OVD_B16_CHECKPOINT")
+    if not path:
+        pytest.skip("Set OVD_B16_CHECKPOINT to the released OWL-ViT B/16 checkpoint directory")
+    detector = get_detector("owlvit-base-patch16", "cpu", checkpoint=path)
+    x, y = np.meshgrid(np.arange(128), np.arange(96))
+    rgb = np.stack([2 * x, 2 * y + 16, 2 * (x ^ y)], axis=-1).astype(np.uint8)
+    pixels = detector.preprocess(Image.fromarray(rgb))
+    text = detector.encode_text(["a bird", "a cat", "a tree"])
+    boxes, regions, logits = detector.predict(detector.visual(pixels[None]), text)
+    box = boxes[0, 1137]
+    corners = torch.cat((box[:2] - box[2:] / 2, box[:2] + box[2:] / 2)) * 128
+    torch.testing.assert_close(corners, torch.tensor([53.899643, 19.476326, 125.02229, 67.38554]),
+                               atol=0.002, rtol=0)
+    torch.testing.assert_close(regions[0, 1137, :4], torch.tensor([.00271265, -.03441028, .03645095, -.05869104]),
+                               atol=2e-6, rtol=0)
+    torch.testing.assert_close(logits[0, 1137], torch.tensor([-12.584987, -11.931385, -12.739326]),
+                               atol=1e-4, rtol=0)
