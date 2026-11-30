@@ -1,0 +1,222 @@
+"""COCO AP50 and GT-path statistics for one detector readout."""
+
+from contextlib import redirect_stdout
+from io import StringIO
+import sqlite3
+
+import numpy as np
+from pycocotools.coco import COCO
+from pycocotools.cocoeval import COCOeval
+import torch
+import torch.nn.functional as F
+
+
+def _original_xywh(boxes, target):
+    width, height = target["width"], target["height"]
+    if "resized_size" in target:
+        resized_w, resized_h = target["resized_size"]
+        sx = target["input_size"] * width / resized_w
+        sy = target["input_size"] * height / resized_h
+    else:
+        sx = sy = max(width, height)
+    boxes = boxes.float()
+    boxes = boxes * boxes.new_tensor([sx, sy, sx, sy])
+    raw = torch.cat([boxes[:, :2] - boxes[:, 2:] / 2, boxes[:, 2:]], dim=1)
+    # Scenic clips cx, cy, w, and h separately for COCO. Preserve raw
+    # coordinates for class-independent best-IoU semantic matching.
+    limits = boxes.new_tensor([width, height, width, height])
+    clipped = torch.minimum(boxes.clamp_min(0), limits)
+    xy = clipped[:, :2] - clipped[:, 2:] / 2
+    return raw, torch.cat([xy, clipped[:, 2:]], dim=1)
+
+
+def _coco(image_id, category_ids, annotations):
+    coco = COCO()
+    coco.dataset = {
+        "images": [{"id": image_id}],
+        "categories": [{"id": cat} for cat in category_ids],
+        "annotations": annotations,
+    }
+    coco.createIndex()
+    return coco
+
+
+def _ap50_evaluator(gt=None, dt=None):
+    evaluator = COCOeval(gt, dt, iouType="bbox")
+    evaluator.params.iouThrs = np.array([0.5])
+    evaluator.params.maxDets = [100]
+    evaluator.params.areaRng = evaluator.params.areaRng[:1]
+    evaluator.params.areaRngLbl = ["all"]
+    return evaluator
+
+
+def _top_pairs(logits):
+    scores = logits.float().sigmoid().flatten()
+    count = min(300, scores.numel())
+    if count == scores.numel():
+        indices = scores.argsort(descending=True, stable=True)
+    else:
+        values, indices = scores.topk(count + 1)
+        indices = indices[:count]
+        if values[count - 1] == values[count]:
+            # Scenic breaks equal scores by ascending flattened patch/query
+            # index, including ties that straddle the cutoff.
+            higher = indices[values[:count] > values[count]]
+            tied = (scores == values[count]).nonzero().flatten()
+            indices = torch.cat([higher, tied[:count - higher.numel()]])
+        indices = indices.sort().values
+        indices = indices[scores[indices].argsort(descending=True, stable=True)]
+    return scores[indices], indices
+
+
+class DetectionMetrics:
+    """Accumulate batches for a single ANN or SNN time step.
+
+    Category insertion order corresponds to query columns and path levels.
+    COCO matches are spooled to an anonymous SQLite temporary file so separate
+    time steps can stream updates without retaining dense detector outputs.
+    """
+
+    def __init__(self, categories):
+        self.categories = {level: list(names) for level, names in categories.items()}
+        self._columns = {
+            level: {cat: col for col, cat in enumerate(ids)}
+            for level, ids in self.categories.items()
+        }
+        self._selected = np.zeros(len(categories), dtype=int)
+        self._valid_gt = 0
+        self._depth_sum = 0.0
+        self._matches = sqlite3.connect("")
+        # An untyped source_id preserves both FSOD integer IDs and iNatLoc
+        # string IDs, including distinct numeric-looking strings.
+        self._matches.execute("CREATE TABLE images (id INTEGER PRIMARY KEY, source_id UNIQUE)")
+        self._matches.execute(
+            "CREATE TABLE matches (level TEXT, category INTEGER, image INTEGER, "
+            "scores BLOB, matched BLOB, ignored BLOB, gt_ignored BLOB, "
+            "PRIMARY KEY(level, category, image)) WITHOUT ROWID"
+        )
+
+    def _record_ap(self, image_id, target, level, depth, boxes, logits):
+        ids = self.categories[level]
+        gt = []
+        for i, ann in enumerate(target["annotations"], 1):
+            # COCO reserves zero as the no-match sentinel. Remap instance IDs
+            # locally for this one-image evaluation, preserving every instance.
+            gt.append(dict(ann, id=i, image_id=image_id, category_id=ann["path"][depth]))
+
+        values, indices = _top_pairs(logits)
+        query = (indices % len(ids)).tolist()
+        selected_boxes = boxes[indices // len(ids)].tolist()
+        scores = values.tolist()
+        detections = [
+            dict(id=i, image_id=image_id, category_id=ids[q], bbox=box,
+                 area=box[2] * box[3], score=score)
+            for i, (q, box, score) in enumerate(zip(query, selected_boxes, scores), 1)
+        ]
+        active = {ann["category_id"] for ann in gt + detections}
+        with redirect_stdout(StringIO()):
+            evaluator = _ap50_evaluator(_coco(image_id, active, gt),
+                                        _coco(image_id, active, detections))
+            evaluator.evaluate()
+
+        self._matches.executemany(
+            "INSERT INTO matches VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ((level, int(row["category_id"]), image_id,
+              np.asarray(row["dtScores"], dtype=np.float32).tobytes(),
+              row["dtMatches"].astype(bool).tobytes(), row["dtIgnore"].tobytes(),
+              row["gtIgnore"].astype(bool).tobytes())
+             for row in evaluator.evalImgs if row is not None),
+        )
+
+    def _path_statistics(self, target, boxes, region, text):
+        instances = [ann for ann in target["annotations"] if not ann["iscrowd"]
+                     and ann["area"] > 0 and min(ann["bbox"][2:]) > 0]
+        if not instances or not len(boxes):
+            return len(instances), [], 0.
+
+        gt = boxes.new_tensor([ann["bbox"] for ann in instances])
+        start = torch.maximum(gt[:, None, :2], boxes[None, :, :2])
+        end = torch.minimum((gt[:, :2] + gt[:, 2:])[:, None],
+                            (boxes[:, :2] + boxes[:, 2:])[None])
+        intersection = (end - start).clamp_min(0).prod(dim=-1)
+        union = gt[:, 2:].prod(dim=-1)[:, None] + boxes[:, 2:].prod(dim=-1) - intersection
+        iou, patch = (intersection / union).max(dim=1)
+        matched = (iou >= 0.5).nonzero().flatten()
+        if not matched.numel():
+            return len(instances), [], 0.
+
+        paths = [instances[i]["path"] for i in matched.tolist()]
+        z = region[patch[matched]].float()
+        cosines = []
+        for depth, level in enumerate(self.categories):
+            columns = [self._columns[level][path[depth]] for path in paths]
+            embedding = text[level][columns].to(device=z.device, dtype=z.dtype)
+            cosines.append(F.cosine_similarity(z, embedding, dim=-1))
+        scores = torch.stack(cosines, dim=1)
+        # torch.argmax returns the first maximum, resolving ties toward the root.
+        chosen = scores.argmax(dim=1).tolist()
+        weights = torch.linspace(0, 1, len(self.categories), device=z.device)
+        depth_sum = (scores.softmax(dim=1) @ weights).double().sum().item()
+        return len(instances), chosen, depth_sum
+
+    @torch.no_grad()
+    def update(self, targets, boxes, region, logits, text):
+        statistics = []
+        with self._matches:
+            for b, target in enumerate(targets):
+                image_id = self._matches.execute(
+                    "INSERT INTO images(source_id) VALUES (?)", (target["image_id"],)
+                ).lastrowid
+                raw, coco_boxes = _original_xywh(boxes[b], target)
+                statistics.append(self._path_statistics(target, raw, region[b], text))
+                for depth, level in enumerate(self.categories):
+                    self._record_ap(image_id, target, level, depth, coco_boxes, logits[level][b])
+        for valid, chosen, depth_sum in statistics:
+            self._valid_gt += valid
+            self._selected += np.bincount(chosen, minlength=len(self.categories))
+            self._depth_sum += depth_sum
+
+    def _category_ap(self, level, category):
+        # COCO sorts equal scores stably after concatenating by increasing
+        # image ID. Preserve that order even when callers shuffle batches.
+        rows = self._matches.execute(
+            "SELECT image, scores, matched, ignored, gt_ignored FROM matches "
+            "JOIN images ON images.id = matches.image "
+            "WHERE level = ? AND category = ? ORDER BY images.source_id", (level, category)
+        )
+        evaluator = _ap50_evaluator()
+        evaluator.params.catIds = [category]
+        evaluator.evalImgs = []
+        for image_id, scores, matched, ignored, gt_ignored in rows:
+            evaluator.params.imgIds.append(image_id)
+            evaluator.evalImgs.append({
+                "dtScores": np.frombuffer(scores, dtype=np.float32),
+                "dtMatches": np.frombuffer(matched, dtype=bool)[None],
+                "dtIgnore": np.frombuffer(ignored, dtype=bool)[None],
+                "gtIgnore": np.frombuffer(gt_ignored, dtype=bool),
+            })
+        if not evaluator.evalImgs:
+            return None
+        evaluator._paramsEval = evaluator.params
+        with redirect_stdout(StringIO()):
+            evaluator.accumulate()
+        precision = evaluator.eval["precision"]
+        valid = precision[precision >= 0]
+        return float(valid.mean()) if valid.size else None
+
+    def compute(self):
+        ap = {}
+        for level, ids in self.categories.items():
+            results = [self._category_ap(level, category) for category in ids]
+            valid = [v for v in results if v is not None]
+            ap[level] = sum(valid) / len(valid) if valid else None
+        matched = int(self._selected.sum())
+        return {
+            "mAP50": ap,
+            "selectivity": {level: int(count) / matched if matched else None
+                            for level, count in zip(self.categories, self._selected)},
+            "semantic_depth": self._depth_sum / matched if matched else None,
+            "matched_gt": matched,
+            "valid_gt": self._valid_gt,
+            "match_rate": matched / self._valid_gt if self._valid_gt else None,
+        }
