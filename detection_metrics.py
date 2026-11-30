@@ -19,15 +19,15 @@ def _original_xywh(boxes, target):
         sy = target["input_size"] * height / resized_h
     else:
         sx = sy = max(width, height)
-    boxes = boxes.float()
-    boxes = boxes * boxes.new_tensor([sx, sy, sx, sy])
-    raw = torch.cat([boxes[:, :2] - boxes[:, 2:] / 2, boxes[:, 2:]], dim=1)
-    # Scenic clips cx, cy, w, and h separately for COCO. Preserve raw
-    # coordinates for class-independent best-IoU semantic matching.
-    limits = boxes.new_tensor([width, height, width, height])
-    clipped = torch.minimum(boxes.clamp_min(0), limits)
-    xy = clipped[:, :2] - clipped[:, 2:] / 2
-    return raw, torch.cat([xy, clipped[:, 2:]], dim=1)
+    raw_center = boxes.float() * boxes.new_tensor([sx, sy, sx, sy], dtype=torch.float32)
+    raw = torch.cat([raw_center[:, :2] - raw_center[:, 2:] / 2, raw_center[:, 2:]], dim=1)
+
+    # Scenic's unpad_box uses the original aspect ratio and clips normalized
+    # center and size independently. Its NumPy divisions use float64.
+    size = boxes.new_tensor([width, height, width, height], dtype=torch.float64)
+    unpadded = (boxes / (size / max(width, height) + 1e-6)).clamp(0, 1)
+    xywh = torch.cat([unpadded[:, :2] - unpadded[:, 2:] / 2, unpadded[:, 2:]], dim=1)
+    return raw, xywh * size
 
 
 def _coco(image_id, category_ids, annotations):

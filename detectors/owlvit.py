@@ -1,5 +1,8 @@
 """OWL-ViT v1 in PyTorch, with the Scenic detection evaluation transform."""
 
+import hashlib
+import json
+
 import numpy as np
 import torch
 from torch.nn import functional as F
@@ -36,7 +39,7 @@ class ScenicPreprocess:
 class OwlViTDetector(DetectorAdapter):
     def __init__(self, model, tokenizer):
         super().__init__()
-        config = model.config
+        self.config = config = model.config
         self.visual = DenseVision(model.owlvit.vision_model)
         self.preprocess = ScenicPreprocess(config.vision_config.image_size)
         self.text_model = model.owlvit.text_model
@@ -53,17 +56,40 @@ class OwlViTDetector(DetectorAdapter):
         grid = config.vision_config.image_size // config.vision_config.patch_size
         self.register_buffer("box_bias", model.compute_box_bias(torch.empty(1, grid, grid, 1)))
 
+    def checkpoint_fingerprint(self):
+        config = self.config.to_dict()
+        for section in (config, config["vision_config"], config["text_config"]):
+            section.pop("_name_or_path", None)
+            section.pop("transformers_version", None)
+        tokenizer = self.tokenizer
+        settings = {
+            "config": config,
+            "context_length": self.context_length,
+            "vocabulary": tokenizer.get_vocab(),
+            "merges": sorted(tokenizer.bpe_ranks, key=tokenizer.bpe_ranks.get),
+            "special_tokens": tokenizer.special_tokens_map,
+            "added_tokens": {i: t.__getstate__() for i, t in tokenizer.added_tokens_decoder.items()},
+            "padding_side": tokenizer.padding_side,
+            "truncation_side": tokenizer.truncation_side,
+        }
+        digest = hashlib.sha256(json.dumps(settings, sort_keys=True).encode())
+        # Stream each tensor through host memory so hashing a CUDA detector
+        # requires at most one parameter's worth of extra host storage.
+        for name, tensor in sorted(self.state_dict().items()):
+            header = [name, list(tensor.shape), str(tensor.dtype)]
+            digest.update(json.dumps(header).encode())
+            data = tensor.detach().cpu().contiguous().reshape(-1).view(torch.uint8)
+            digest.update(data.numpy())
+        return digest.hexdigest()
+
     def conversion_plan(self):
         return self.visual.conversion_plan()
 
     def encode_text(self, texts):
-        # Scenic keeps the first context_length tokens, including BOS. Long
-        # queries may lose EOS. CLIP pools at the highest surviving token ID.
-        ids = self.tokenizer(texts, truncation=False, verbose=False)["input_ids"]
-        device = self.text_projection.weight.device
-        rows = [(row + [0] * self.context_length)[:self.context_length] for row in ids]
-        tokens = torch.tensor(rows, dtype=torch.long, device=device)
-        pooled = self.text_model(input_ids=tokens, attention_mask=tokens.ne(0)).pooler_output
+        tokens = self.tokenizer(texts, padding="max_length", truncation=True,
+                                max_length=self.context_length, return_tensors="pt")
+        tokens = tokens.to(self.text_projection.weight.device)
+        pooled = self.text_model(**tokens).pooler_output
         return self.text_projection(pooled)
 
     def predict(self, dense_features, text):

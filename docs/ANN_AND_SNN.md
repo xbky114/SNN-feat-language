@@ -33,4 +33,4 @@ for dataset in fsod inatloc; do
 done
 ```
 
-转换会写出视觉产物和同名 JSON 校准报告。SNN 评测默认从产物记录的位置加载配套的 ANN 检测头与文本权重；移动权重后可显式传入 `--checkpoint`。每个实验目录中的 `metrics.json` 记录[指标](METRICS.md)，SNN 的 `per_timestep` 按 1 到 T 排列，`final` 对应最后一步。
+转换会写出视觉产物和同名 JSON 校准报告。SNN 评测默认从产物记录的位置加载配套的 ANN 检测头与文本权重；移动权重后可显式传入 `--checkpoint`。转换时将 ANN 各张量的名称、形状、数据类型和内容，以及模型配置、词表、BPE 合并规则和文本上下文长度纳入 SHA-256 摘要。加载时会校验该摘要，允许使用内容相同的副本。缺少摘要的早期产物需重新转换。每个实验目录中的 `metrics.json` 记录[指标](METRICS.md)，SNN 的 `per_timestep` 按 1 到 T 排列，`final` 对应最后一步。

@@ -15,8 +15,15 @@ class Counter(nn.Module):
         return image * self.step
 
 
+class Detector(nn.Identity):
+    def checkpoint_fingerprint(self):
+        return "counter-test"
+
+
 def test_prefix_readout_resets_for_each_batch():
-    snn = DetectorWithSNNVisual(nn.Identity(), SNNArtifact(Counter()), rate_coding)
+    detector = Detector()
+    artifact = SNNArtifact(Counter(), metadata={"checkpoint_sha256": detector.checkpoint_fingerprint()})
+    snn = DetectorWithSNNVisual(detector, artifact, rate_coding)
     for image in (torch.tensor([2.0]), torch.tensor([4.0])):
         first, second = snn.visual_steps(image, timesteps=2)
         torch.testing.assert_close(first, image)

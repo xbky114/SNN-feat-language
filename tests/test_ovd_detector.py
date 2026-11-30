@@ -95,3 +95,57 @@ def test_released_checkpoint_matches_scenic_on_non_square_image():
                                atol=2e-6, rtol=0)
     torch.testing.assert_close(logits[0, 1137], torch.tensor([-12.584987, -11.931385, -12.739326]),
                                atol=1e-4, rtol=0)
+
+    # Two iNatLoc leaves in the same genus. Both full paths exceed 16 tokens.
+    ancestors = (", which is a Lepomis, which is a Centrarchidae, which is a Perciformes"
+                 ", which is a Actinopterygii, which is a Chordata")
+    leaves = detector.encode_text(["a Lepomis cyanellus" + ancestors, "a Lepomis macrochirus" + ancestors])
+    assert torch.cosine_similarity(leaves[:1], leaves[1:]).item() < 0.99
+
+
+@torch.no_grad()
+def test_long_queries_pool_at_eos_after_truncation(checkpoint):
+    reference, tokenizer, path = checkpoint
+    detector = get_detector("owlvit-base-patch16", "cpu", checkpoint=path)
+    queries = ["a x a x a y a x", "a y a y a x a y"]
+    encoded = tokenizer(queries, truncation=True, max_length=6, return_tensors="pt")
+    expected = reference.owlvit.get_text_features(**encoded)
+    actual = detector.encode_text(queries)
+    torch.testing.assert_close(actual, expected)
+    assert not torch.allclose(actual[0], actual[1])
+
+
+@torch.no_grad()
+def test_saved_conversion_pairs_only_with_its_source_checkpoint(checkpoint, tmp_path):
+    import shutil
+
+    from detector_with_snn_visual import DetectorWithSNNVisual
+    from to_snn import convert_visual, load_artifact
+    from to_snn.ECMT.config import ECMTConversionParams
+    from to_snn.coding import rate_coding
+
+    _, _, path = checkpoint
+    model = get_detector("owlvit-base-patch16", "cpu", checkpoint=path)
+    artifact, _ = convert_visual(model, "ECMT", ECMTConversionParams(fused=False),
+                                 [torch.randn(1, 3, 32, 32)])
+    artifact.save(tmp_path / "visual.pt")
+    visual = load_artifact(tmp_path / "visual.pt")
+    relocated = shutil.copytree(path, tmp_path / "relocated")
+
+    def pair_with_relocated_checkpoint():
+        detector = get_detector("owlvit-base-patch16", "cpu", checkpoint=relocated)
+        return DetectorWithSNNVisual(detector, visual, rate_coding)
+
+    pair_with_relocated_checkpoint()
+    # Even when all tensor shapes and weights match, BPE rules can differ.
+    with (relocated / "merges.txt").open("a") as stream:
+        stream.write("x y</w>\n")
+    with pytest.raises(ValueError, match="checkpoint"):
+        pair_with_relocated_checkpoint()
+    shutil.copy(path / "merges.txt", relocated / "merges.txt")
+
+    changed = OwlViTForObjectDetection.from_pretrained(relocated)
+    changed.box_head.dense0.weight[0, 0] += 1.
+    changed.save_pretrained(relocated)
+    with pytest.raises(ValueError, match="checkpoint"):
+        pair_with_relocated_checkpoint()

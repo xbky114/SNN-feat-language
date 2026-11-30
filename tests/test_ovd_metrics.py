@@ -98,10 +98,10 @@ def test_six_level_readouts_rematch_after_integer_resize():
             assert all(value is None for value in result["selectivity"].values())
 
 
-def test_coco_clips_padded_center_but_semantic_matching_uses_raw_box():
+def test_coco_clips_padded_height_but_semantic_matching_uses_raw_box():
     metrics = DetectionMetrics({"level": {3: "box"}})
-    sample = target(2, [([0, 75, 50, 25], [3])])
-    boxes = torch.tensor([[[0.125, 0.9, 0.25, 0.25]]])
+    sample = target(2, [([0, 0, 50, 75], [3])])
+    boxes = torch.tensor([[[0.125, 0.25, 0.25, 0.99]]])
     metrics.update([sample], boxes, torch.ones(1, 1, 2), {"level": torch.ones(1, 1, 1)},
                    {"level": torch.ones(1, 2)})
     result = metrics.compute()
@@ -162,3 +162,17 @@ def test_coco_ap_honors_per_category_maxdets_and_crowd_flags():
     # crowd match at rank 1 followed by a true positive at rank 2.
     assert result["mAP50"]["level"] == pytest.approx(.5)
     assert result["valid_gt"] == result["matched_gt"] == 2
+
+
+def test_odd_dimensions_use_scenic_unpad_for_ap_and_exact_inverse_for_raw_iou():
+    metrics = DetectionMetrics({"level": {1: "object"}})
+    sample = target(42, [([0, 0, 127, 63.5], [1])])
+    sample.update(width=127, height=97, input_size=768, resized_size=(768, 586))
+    boxes = torch.tensor([[[.5, .125, 1., .25]]])
+    metrics.update([sample], boxes, torch.ones(1, 1, 2), {"level": torch.ones(1, 1, 1)},
+                   {"level": torch.ones(1, 2)})
+    result = metrics.compute()
+    # Scenic format_predictions yields [0, 0, 126.999873, 31.749958],
+    # just below IoU .50. Undoing the integer resize gives height 31.78157.
+    assert result["mAP50"]["level"] == 0.
+    assert result["matched_gt"] == 1

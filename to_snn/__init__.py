@@ -41,9 +41,12 @@ def load_conversion_params(path, method):
 def convert_visual(detector, conversion_method, params, dataloader):
     """Dispatch conversion on the adapter's visual backbone alone."""
     method = importlib.import_module(f'to_snn.{conversion_method}')
-    return method.convert(
+    fingerprint = detector.checkpoint_fingerprint()
+    artifact, info = method.convert(
         detector.visual, detector.conversion_plan(), params, calibration_loader=dataloader
     )
+    artifact.metadata["checkpoint_sha256"] = fingerprint
+    return artifact, info
 
 
 def load_artifact(path, map_location='cpu'):

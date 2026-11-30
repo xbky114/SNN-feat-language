@@ -9,6 +9,11 @@ from to_snn.prototype import SNNArtifact
 class DetectorWithSNNVisual(nn.Module):
     def __init__(self, detector, visual: SNNArtifact, coding: CODING):
         super().__init__()
+        expected = visual.metadata.get("checkpoint_sha256")
+        if not expected:
+            raise ValueError("SNN artifact lacks a checkpoint fingerprint. Recreate it with get_snn.py.")
+        if detector.checkpoint_fingerprint() != expected:
+            raise ValueError("Detector checkpoint differs from the one used to convert this SNN artifact.")
         self.detector = detector
         self.visual = visual
         self.coding = coding

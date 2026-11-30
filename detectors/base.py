@@ -15,6 +15,10 @@ class DetectorAdapter(nn.Module, ABC):
         yield self.visual(images)
 
     @abstractmethod
+    def checkpoint_fingerprint(self):
+        """Identify the ANN weights and settings paired with a visual artifact."""
+
+    @abstractmethod
     def conversion_plan(self):
         """Enumerate ECMT targets inside the visual tower."""
 
