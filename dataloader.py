@@ -1,226 +1,114 @@
-"""Three-level dataset adapters used by evaluation and calibration."""
-from __future__ import annotations
+"""Load SHiNe's COCO detection splits and released category hierarchies."""
+from collections import defaultdict
 import json
-from io import BytesIO
 from pathlib import Path
+
 from PIL import Image
+import torch
 from torch.utils.data import DataLoader, Dataset
-from torchvision import transforms
-
-_METADATA = Path(__file__).resolve().parent / "FreeGrainLearning" / "data"
-_INAT_NAMES = Path(__file__).resolve().parent / "data" / "metadata" / "inat21_names.json"
-_CUB_NAMES = Path(__file__).resolve().parent / "data" / "metadata" / "cub_names.json"
 
 
-def clip_preprocess(image_size=224):
-    """The preprocessing shipped with OpenAI CLIP (kept local by design)."""
-    return transforms.Compose([
-        transforms.Resize(image_size, interpolation=transforms.InterpolationMode.BICUBIC),
-        transforms.CenterCrop(image_size), transforms.ToTensor(),
-        transforms.Normalize((0.48145466, 0.4578275, 0.40821073),
-                             (0.26862954, 0.26130211, 0.27577711)),
-    ])
+# Image root and annotation path are relative to the unpacked dataset.
+DATASETS = {
+    "fsod": ("fsod", "images", "fsod_test_fixed_l3.json"),
+    "inatloc": ("inat", ".", "inat_val_test_l6.json"),
+}
+_SHINE = Path(__file__).resolve().parent / "shine" / "shine"
 
 
-class HierarchyDataLoader(Dataset):
-    """Shared three-level labels, parent relationships and image preprocessing."""
-    levels = ("basic", "subordinate", "fine_grained")
-
-    def __init__(self, root, *, image_size, annotations, names, hierarchy=None):
-        self.root = Path(root).expanduser()
-        self.transform = clip_preprocess(image_size)
-        self.class_names = {
-            level: [mapping[i] for i in range(len(mapping))]
-            for level, mapping in zip(self.levels, names)
+class DetectionDataset(Dataset):
+    def __init__(self, dataset, data, preprocess, hierarchy_file=None):
+        source, images, annotations = DATASETS[dataset]
+        root = Path(data).expanduser()
+        self.image_root = root / images
+        self.preprocess = preprocess
+        if hierarchy_file is None:
+            hierarchy_file = _SHINE / f"{source}_annotations" / f"{source}_hierarchy_tree.json"
+        with open(hierarchy_file) as stream:
+            hierarchy = json.load(stream)
+        levels = sorted(hierarchy, key=lambda level: int(level[1:]))
+        self.categories = {}
+        self.parent = {}
+        for level in levels:
+            records = hierarchy[level]["categories"]
+            self.categories[level] = dict(sorted((item["id"], item["name"]) for item in records))
+            self.parent[level] = {
+                int(child): ancestors[0] for child, ancestors in hierarchy[level]["parents"].items()
+            }
+        leaf = levels[-1]
+        self.paths = {
+            child: (*reversed(hierarchy[leaf]["parents"][str(child)]), child)
+            for child in self.categories[leaf]
         }
-        self.parent = {"subordinate": {}, "fine_grained": {}}
-        self.samples = [
-            (path, *(self.class_names[level][i] for level, i in zip(self.levels, ids)))
-            for path, ids in annotations
-        ]
-        if hierarchy is None:
-            hierarchy = (ids for _, ids in annotations)
-        for ids in hierarchy:
-            basic, subordinate, fine = (
-                self.class_names[level][i] for level, i in zip(self.levels, ids)
-            )
-            for level, child, parent in (("subordinate", subordinate, basic),
-                                         ("fine_grained", fine, subordinate)):
-                previous = self.parent[level].setdefault(child, parent)
-                if previous != parent:
-                    raise ValueError(f"inconsistent parent for {child}")
+
+        annotation_file = root / "annotations" / annotations
+        if dataset == "fsod" and not annotation_file.exists():
+            annotation_file = Path(hierarchy_file).with_name("fsod_anno_fixed_l3.json")
+        with annotation_file.open() as stream:
+            coco = json.load(stream)
+        self.images = coco["images"]
+        self.annotations = defaultdict(list)
+        for annotation in coco["annotations"]:
+            annotation["path"] = self.paths[annotation["category_id"]]
+            width, height = annotation["bbox"][2:]
+            annotation.setdefault("area", width * height)
+            annotation.setdefault("iscrowd", 0)
+            self.annotations[annotation["image_id"]].append(annotation)
 
     def __len__(self):
-        return len(self.samples)
-
-    def _load_image(self, index):
-        with Image.open(self.root / self.samples[index][0]) as image:
-            return image.convert("RGB")
+        return len(self.images)
 
     def __getitem__(self, index):
-        _, basic, subordinate, fine = self.samples[index]
-        return {"image": self.transform(self._load_image(index)), "basic": basic,
-                "subordinate": subordinate, "fine_grained": fine}
+        record = self.images[index]
+        with Image.open(self.image_root / record["file_name"]) as image:
+            width, height = image.size
+            pixels = self.preprocess(image.convert("RGB"))
+        if (width, height) != (record["width"], record["height"]):
+            raise ValueError(f"COCO dimensions disagree with image {record['file_name']!r}")
+        target = {
+            "image_id": record["id"], "width": width, "height": height,
+            "annotations": self.annotations[record["id"]],
+        }
+        if hasattr(self.preprocess, "resized_size"):
+            target["resized_size"] = self.preprocess.resized_size(width, height)
+            target["input_size"] = self.preprocess.size
+        return pixels, target
 
 
-class IMNET_3L_Adapter(HierarchyDataLoader):
-    """ImageNet-3L validation samples with fixed semantic string labels."""
-
-    def __init__(self, root, *, split="val", image_size=224, metadata_dir=_METADATA):
-        metadata = Path(metadata_dir)
-        names = []
-        for suffix in ("basic", "subord", "finegrained"):
-            values = json.loads((metadata / f"imagenet-3L-id_{suffix}_dic.json").read_text())
-            names.append({int(i): name for i, name in values.items()})
-        tree = json.loads((metadata / "imagenet-3L-tree.json").read_text())
-        hierarchy = [(int(row[2]), int(row[1]), fine_id)
-                     for fine_id, row in enumerate(tree)]
-        annotations = _read_annotations(metadata / f"imagenet-F-{split}.txt")
-        super().__init__(root, image_size=image_size, annotations=annotations,
-                         names=names, hierarchy=hierarchy)
+def _collate_detections(samples):
+    images, targets = zip(*samples)
+    return {"image": torch.stack(images), "targets": list(targets)}
 
 
-def _read_annotations(path):
-    return [(fields[0], tuple(map(int, fields[1:4])))
-            for line in Path(path).read_text().splitlines()
-            if (fields := line.split())]
+def build_dataloader(dataset, data, preprocess, batch_size=1, num_workers=4, *, hierarchy_file=None):
+    """Read a detection dataset using its SHiNe annotation file and image root."""
+    if dataset not in DATASETS:
+        raise ValueError(f"Unknown detection dataset {dataset!r}. Choose among {tuple(DATASETS)}.")
+    instance = DetectionDataset(dataset, data, preprocess, hierarchy_file)
+    return DataLoader(instance, batch_size=batch_size, num_workers=num_workers,
+                      collate_fn=_collate_detections)
 
 
-class INAT21_Adapter(HierarchyDataLoader):
-    """iNat21-F annotation IDs with offline iNaturalist/ITIS English labels."""
+class CalibrationImages(Dataset):
+    """Unlabeled images, including images nested in class folders."""
 
-    def __init__(self, root, *, split="val", image_size=224, metadata_dir=_METADATA,
-                 names_file=_INAT_NAMES):
-        if split not in ("val", "train"):
-            raise ValueError("iNat21 supports split='val' or 'train'")
-        annotations = _read_annotations(Path(metadata_dir) / f"inat21-F-{split}.txt")
-        names = ({}, {}, {})
-        for path, ids in annotations:
-            # ID_kingdom_phylum_class_order_family_genus_species
-            taxonomy = Path(path).parent.name.split("_")
-            values = (taxonomy[4], taxonomy[5], " ".join(taxonomy[6:]))
-            for mapping, i, name in zip(names, ids, values):
-                previous = mapping.setdefault(i, name)
-                if previous != name:
-                    raise ValueError(f"inconsistent taxonomy for {path}")
-        # Validate the join against scientific names, rather than assuming two
-        # independently produced metadata files use the same class numbering.
-        english = json.loads(Path(names_file).read_text())
-        if english.get("schema_version") != 1:
-            raise ValueError(f"Unsupported iNat naming schema in {names_file}")
-        translated = []
-        for level, scientific in zip(self.levels, names):
-            records = english["levels"][level]
-            mapping = {}
-            for record in records:
-                class_id = record["id"]
-                if class_id in mapping:
-                    raise ValueError(f"Duplicate {level} class ID: {class_id}")
-                annotation_name = record.get("annotation_name", record["scientific_name"])
-                if scientific.get(class_id) != annotation_name:
-                    raise ValueError(f"iNat English metadata mismatch: {level} {class_id}")
-                if not isinstance(record["name"], str) or not record["name"].strip():
-                    raise ValueError(f"Empty English name: {level} {class_id}")
-                mapping[class_id] = record["name"]
-            if mapping.keys() != scientific.keys():
-                raise ValueError(f"Incomplete iNat English metadata for {level}")
-            if len(set(name.casefold() for name in mapping.values())) != len(mapping):
-                raise ValueError(f"Duplicate English class names for {level}")
-            translated.append(mapping)
-        if set(translated[0].values()) & set(translated[1].values()):
-            raise ValueError("iNat order and family names must differ")
-        super().__init__(root, image_size=image_size, annotations=annotations, names=translated)
+    def __init__(self, directory, preprocess):
+        self.preprocess = preprocess
+        root = Path(directory).expanduser()
+        extensions = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp", ".ppm", ".pgm"}
+        self.paths = sorted(path for path in root.rglob("*")
+                            if path.suffix.lower() in extensions and path.is_file())
+        if not self.paths:
+            raise FileNotFoundError(f"No calibration images in {root}")
+
+    def __len__(self):
+        return len(self.paths)
+
+    def __getitem__(self, index):
+        with Image.open(self.paths[index]) as image:
+            return {"image": self.preprocess(image.convert("RGB"))}
 
 
-class CUB_Adapter(HierarchyDataLoader):
-    """CUB-F evaluation: split folders, original CUB images, or HF Parquet."""
-
-    def __init__(self, root, *, split="val", image_size=224, metadata_dir=_METADATA,
-                 names_file=_CUB_NAMES):
-        if split not in ("val", "test"):
-            raise ValueError("CUB-F currently supports evaluation only (val/test)")
-        annotations = _read_annotations(Path(metadata_dir) / "cub-Real-val.txt")
-        fine_names = {ids[2]: Path(path).parent.name.split(".", 1)[1].replace("_", " ")
-                      for path, ids in annotations}
-        metadata = json.loads(Path(names_file).read_text())
-        if metadata.get("schema_version") != 1:
-            raise ValueError(f"Unsupported CUB naming schema in {names_file}")
-        names = []
-        for column, level in enumerate(self.levels[:2]):
-            records = metadata["levels"][level]
-            mapping = {record["id"]: record["name"] for record in records}
-            expected = {ids[column] for _, ids in annotations}
-            if len(mapping) != len(records) or mapping.keys() != expected:
-                raise ValueError(f"Invalid CUB class IDs for {level}")
-            if any(not isinstance(name, str) or not name.strip() for name in mapping.values()):
-                raise ValueError(f"Empty CUB class name for {level}")
-            if len({name.casefold() for name in mapping.values()}) != len(mapping):
-                raise ValueError(f"Duplicate CUB class names for {level}")
-            names.append(mapping)
-        if set(names[0].values()) & set(names[1].values()):
-            raise ValueError("CUB order and family names must differ")
-        super().__init__(root, image_size=image_size, annotations=annotations,
-                         names=(*names, fine_names))
-        self._parquet_locations = None
-        self._cached_group = None
-        if (self.root / "test").is_dir():
-            return
-        for image_root in (self.root / "images", self.root / "CUB_200_2011" / "images"):
-            if image_root.is_dir():
-                self.samples = [(str(image_root.relative_to(self.root) / Path(path).relative_to("test")), *labels)
-                                for path, *labels in self.samples]
-                return
-        shards = sorted((self.root / "data").glob("test-*.parquet"))
-        if not shards:
-            raise FileNotFoundError(f"No CUB test images or data/test-*.parquet found in {self.root}")
-        try:
-            import pyarrow.parquet as pq
-        except ImportError as exc:
-            raise ImportError("Reading CUB Parquet requires pyarrow: pip install pyarrow") from exc
-        locations = {}
-        for shard in shards:
-            parquet = pq.ParquetFile(shard)
-            for group in range(parquet.num_row_groups):
-                rows = parquet.read_row_group(group, columns=["image.path"]).to_pylist()
-                for row, value in enumerate(rows):
-                    filename = Path(value["image"]["path"]).name
-                    if filename in locations:
-                        raise ValueError(f"duplicate CUB image: {filename}")
-                    locations[filename] = (shard, group, row)
-        self._parquet_locations = [locations[Path(path).name] for path, *_ in self.samples]
-
-    def _load_image(self, index):
-        if self._parquet_locations is None:
-            return super()._load_image(index)
-        import pyarrow.parquet as pq
-        shard, group, row = self._parquet_locations[index]
-        key = (shard, group)
-        if self._cached_group is None or self._cached_group[0] != key:
-            table = pq.ParquetFile(shard).read_row_group(group, columns=["image"])
-            self._cached_group = (key, table)
-        record = self._cached_group[1]["image"][row].as_py()
-        with Image.open(BytesIO(record["bytes"])) as image:
-            return image.convert("RGB")
-
-
-DATASETS = {
-    "imnet": IMNET_3L_Adapter,
-    "inat": INAT21_Adapter,
-    "cub": CUB_Adapter,
-}
-
-
-def build_dataloader(dataset, root, *, batch_size=32, image_size=224,
-                     num_workers=4, split="val", metadata_dir=_METADATA):
-    """Select DATASETS[dataset], then construct its loader with root and options.
-
-    Example: build_dataloader("inat", "./data/inat21").
-    """
-    try:
-        adapter = DATASETS[dataset]
-    except KeyError as exc:
-        raise ValueError(f"Unknown dataset {dataset!r}; choose from {', '.join(DATASETS)}") from exc
-    instance = adapter(root, split=split, image_size=image_size,
-                       metadata_dir=metadata_dir)
-    return DataLoader(instance, batch_size=batch_size, shuffle=False,
-                      drop_last=False, num_workers=num_workers)
+def build_calibration_loader(directory, preprocess, batch_size=1, num_workers=4):
+    images = CalibrationImages(directory, preprocess)
+    return DataLoader(images, batch_size=batch_size, num_workers=num_workers)
