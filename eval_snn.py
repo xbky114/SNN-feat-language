@@ -19,6 +19,7 @@ def _coding(name):
 @torch.no_grad()
 def evaluate(model, loader, device, timesteps, images_per_file, output_dir, print_interval, log=None, prompt_father=False,
              n_sop=512):
+    """Count the first n_sop images in loader order. Use a seeded shuffle for sampling."""
     if n_sop < 0:
         raise ValueError("n_sop must be nonnegative")
     counter = SNNOpsCounter(model.visual) if n_sop else None

@@ -10,7 +10,6 @@ from torch.overrides import TorchFunctionMode
 from torch.utils.flop_counter import FlopCounterMode
 
 from CLIPs import get_clip
-from to_snn.ECMT.state import MatrixProductCompensation
 
 
 def _conv_macs(inputs, weight, *args, out_shape, **kwargs):
@@ -57,8 +56,7 @@ def _spatial_coverage(size, outputs, kernel, stride, padding, dilation):
     return torch.tensor(counts, dtype=torch.int64)
 
 
-def _conv_sops(cache, x, weight, output, bias=None, stride=1, padding=0,
-               dilation=1, groups=1):
+def _conv_sops(cache, x, weight, output, stride, padding, dilation, groups):
     spatial = x.shape[2:]
     kernel = weight.shape[2:]
     if isinstance(stride, int):
@@ -95,6 +93,19 @@ class _StepCounter(TorchFunctionMode):
     def end_compensation(self, module, args, output):
         self.compensation_pairs = None
 
+    def count_conv(self, output, input, weight, bias=None, stride=1, padding=0,
+                   dilation=1, groups=1):
+        if self.input_weight is None:
+            self.input_weight = weight
+        if weight is self.input_weight:
+            self.flops += output.numel() * prod(weight.shape[1:])
+        else:
+            self.sops += _conv_sops(self.coverage_cache, input, weight, output,
+                                    stride, padding, dilation, groups)
+
+    def count_linear(self, input, weight, bias=None):
+        self.sops += input.count_nonzero() * weight.shape[0]
+
     def count_dynamic_product(self, left, right):
         if self.compensation_pairs is not None:
             key = (id(left), id(right))
@@ -110,19 +121,14 @@ class _StepCounter(TorchFunctionMode):
         kwargs = kwargs or {}
         output = func(*args, **kwargs)
         if func in (F.conv1d, F.conv2d):
-            x, weight, *options = args
-            if self.input_weight is None:
-                self.input_weight = weight
-            if weight is self.input_weight:
-                self.flops += output.numel() * prod(weight.shape[1:])
-            else:
-                self.sops += _conv_sops(self.coverage_cache, x, weight, output,
-                                        *options, **kwargs)
+            self.count_conv(output, *args, **kwargs)
         elif func is F.linear:
-            x, weight = args[:2]
-            self.sops += x.count_nonzero() * weight.shape[0]
-        elif func in (torch.matmul, torch.Tensor.matmul, torch.bmm, torch.mm):
-            left, right = args
+            self.count_linear(*args, **kwargs)
+        elif func in (torch.matmul, torch.Tensor.matmul, torch.bmm, torch.Tensor.bmm,
+                      torch.mm, torch.Tensor.mm):
+            left = args[0] if args else kwargs["input"]
+            right_name = "other" if func in (torch.matmul, torch.Tensor.matmul) else "mat2"
+            right = args[1] if len(args) > 1 else kwargs[right_name]
             if id(right) in self.parameter_ids:
                 self.sops += left.count_nonzero() * right.shape[-1]
             else:
@@ -133,6 +139,8 @@ class _StepCounter(TorchFunctionMode):
 class SNNOpsCounter:
     """Accumulate batch totals at each one-based visual timestep."""
     def __init__(self, visual: nn.Module):
+        from to_snn.ECMT.state import MatrixProductCompensation
+
         self._parameter_ids = {id(weight) for weight in visual.parameters()}
         self._compensations = [m for m in visual.modules()
                                if isinstance(m, MatrixProductCompensation)]
