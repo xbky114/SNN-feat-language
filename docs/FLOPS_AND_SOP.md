@@ -40,4 +40,12 @@ ANN 报一个数：一张图做一次前向的 FLOPs。SNN 每个时间步报两
 
 在项目根目录运行本地工具 `python -m utils.count_ann_flops --clip openai_rn50`，终端会打印单张图的 ANN FLOPs 整数。把模型名换成 `openai_vit_B_16` 或 `openai_vit_L_14` 就能统计对应的 ViT。
 
-运行 `eval_snn.py` 时可用 `--n-sop` 调整样本数，设为 0 可关闭计数。评测输出目录里的 `metrics.json` 用 `sop_samples` 记录实际参与计数的图片数；启用计数时，`per_timestep` 的每一行都有 `flops_per_image` 和 `sop_per_image`。原有的 `samples` 仍表示整次评测的图片数。
+SNN 运算量用 `eval_snn_sop.py` 单独测量。例如在 ImageNet 抽取 512 张图测两个时间步：
+
+```sh
+python eval_snn_sop.py --dataset imnet --data data/imagenet \
+    --snn weights/spikeclip_imnet.pt --T 2 --n-sop 512 \
+    --output-dir results/spikeclip_imnet
+```
+
+脚本只运行 SNN 视觉塔，达到样本数后结束。请使用与分类评测相同的输入分辨率（`--image-size` 默认 224）。可以复用已有的评测目录：进度写入 `sop.log`，结果写入 `sop.json`。其中 `sop_samples` 是实际参与统计的图片数；`per_timestep` 每行记录 `timestep`、`flops_per_image` 和 `sop_per_image`。
