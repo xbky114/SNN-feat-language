@@ -4,6 +4,7 @@ import json
 from io import BytesIO
 from pathlib import Path
 from PIL import Image
+from torch import Generator
 from torch.utils.data import DataLoader, Dataset
 from torchvision import transforms
 
@@ -211,8 +212,9 @@ DATASETS = {
 
 
 def build_dataloader(dataset, root, *, batch_size=32, image_size=224,
-                     num_workers=4, split="val", metadata_dir=_METADATA):
-    """Select DATASETS[dataset], then construct its loader with root and options.
+                     num_workers=4, split="val", metadata_dir=_METADATA,
+                     shuffle=True, seed=0):
+    """Build a loader that shuffles reproducibly by default.
 
     Example: build_dataloader("inat", "./data/inat21").
     """
@@ -222,5 +224,6 @@ def build_dataloader(dataset, root, *, batch_size=32, image_size=224,
         raise ValueError(f"Unknown dataset {dataset!r}; choose from {', '.join(DATASETS)}") from exc
     instance = adapter(root, split=split, image_size=image_size,
                        metadata_dir=metadata_dir)
-    return DataLoader(instance, batch_size=batch_size, shuffle=False,
+    return DataLoader(instance, batch_size=batch_size, shuffle=shuffle,
+                      generator=Generator().manual_seed(seed),
                       drop_last=False, num_workers=num_workers)
