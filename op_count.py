@@ -1,5 +1,4 @@
 """Count visual-tower operations using the conventions in docs/FLOPS_AND_SOP.md."""
-import argparse
 from contextlib import ExitStack, contextmanager
 from math import prod
 
@@ -8,8 +7,6 @@ from torch import nn
 from torch.nn import functional as F
 from torch.overrides import TorchFunctionMode
 from torch.utils.flop_counter import FlopCounterMode
-
-from CLIPs import get_clip
 
 
 def _conv_macs(inputs, weight, *args, out_shape, **kwargs):
@@ -166,18 +163,3 @@ class SNNOpsCounter:
              "sop_per_image": int(counts.sops) / samples}
             for _, counts in sorted(self._steps.items())
         ]
-
-
-def main():
-    parser = argparse.ArgumentParser(description="Count dense visual MACs for one image")
-    parser.add_argument("--clip", required=True)
-    parser.add_argument("--device", default="cpu")
-    args = parser.parse_args()
-    adapter = get_clip(args.clip, device=args.device)
-    image = torch.zeros(1, 3, adapter.input_resolution, adapter.input_resolution,
-                        dtype=adapter.dtype, device=args.device)
-    print(count_ann_flops(adapter.visual.eval(), image))
-
-
-if __name__ == "__main__":
-    main()
