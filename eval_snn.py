@@ -6,6 +6,7 @@ import torch
 from CLIPs import get_clip
 from clip_with_snn_visual import CLIPWithSNNVisual
 from dataloader import DATASETS, build_dataloader
+from op_count import SNNOpsCounter
 from prompt import build_prompt
 from to_snn.prototype import SNNArtifact
 from to_snn.coding import CODING
@@ -16,7 +17,11 @@ def _coding(name):
     return value
 
 @torch.no_grad()
-def evaluate(model, loader, device, timesteps, images_per_file, output_dir, print_interval, log=None, prompt_father=False):
+def evaluate(model, loader, device, timesteps, images_per_file, output_dir, print_interval, log=None, prompt_father=False,
+             n_sop=512):
+    if n_sop < 0:
+        raise ValueError("n_sop must be nonnegative")
+    counter = SNNOpsCounter(model.visual) if n_sop else None
     ds = loader.dataset
     levels = list(ds.class_names)
     names = ds.class_names
@@ -34,7 +39,14 @@ def evaluate(model, loader, device, timesteps, images_per_file, output_dir, prin
     for batch_no,batch in enumerate(loader,1):
         images = batch['image'].to(device)
         b = images.shape[0]
-        features=model.encode_image(images,timesteps)
+        counted = min(b, max(0, n_sop - total))
+        if counted:
+            features = model.encode_image(images[:counted], timesteps, counter=counter)
+            if counted < b:
+                remaining = model.encode_image(images[counted:], timesteps)
+                features = torch.cat((features, remaining), dim=1)
+        else:
+            features = model.encode_image(images, timesteps)
         logits={k:model.calc_logits_from_image_features(features,logits_text[k]) for k in levels}
         target={k:torch.tensor([idx[k][v] for v in batch[k]],device=device) for k in levels}
         path=torch.stack([logits[k].gather(2,target[k][None,:,None].expand(timesteps,-1,1)).squeeze(-1) for k in levels],2)
@@ -55,7 +67,11 @@ def evaluate(model, loader, device, timesteps, images_per_file, output_dir, prin
                   file=log, flush=True)
     if shard: torch.save({k:torch.cat([x[k] for x in shard],1) for k in shard[0]}, output_dir/f'logits_{shard_no:05d}.pt')
     per=[{'timestep':i+1,'semantic_depth':depth[i].item()/total,'accuracy':{k:correct[k][i].item()/total for k in levels},'selectivity':{k:selected[k][i].item()/total for k in levels}} for i in range(timesteps)]
-    return {'samples':total,'timesteps':timesteps,'final':per[-1],'per_timestep':per}
+    sop_samples = min(n_sop, total)
+    if counter is not None and sop_samples:
+        for row, costs in zip(per, counter.per_timestep(sop_samples), strict=True):
+            row.update(costs)
+    return {'samples':total,'sop_samples':sop_samples,'timesteps':timesteps,'final':per[-1],'per_timestep':per}
 
 def main():
     parser = argparse.ArgumentParser()
@@ -68,6 +84,8 @@ def main():
     parser.add_argument('--T', type=int, required=True)
     parser.add_argument('--images-per-file', type=int, default=256)
     parser.add_argument('--batch-size', type=int, default=32)
+    parser.add_argument('--n-sop', type=int, default=512,
+                        help="Number of shuffled images for operation counts (0 disables counting)")
     parser.add_argument('--workers', type=int, default=4)
     parser.add_argument('--device', default='cuda' if torch.cuda.is_available() else 'cpu')
     parser.add_argument('--print-interval', type=int, default=20)
@@ -75,13 +93,16 @@ def main():
     args = parser.parse_args()
     if args.T < 1:
         parser.error('--T must be positive')
+    if args.n_sop < 0:
+        parser.error('--n-sop must be nonnegative')
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     ann = get_clip(args.clip, device=args.device)
     model = CLIPWithSNNVisual(ann, SNNArtifact.load(args.snn, map_location=args.device), _coding(args.coding))
     loader = build_dataloader(args.dataset, args.data, batch_size=args.batch_size, image_size=model.input_resolution, num_workers=args.workers)
     with (output_dir / 'evaluation.log').open('w') as log:
-        summary = evaluate(model, loader, args.device, args.T, args.images_per_file, output_dir, args.print_interval, log, args.prompt_father)
+        summary = evaluate(model, loader, args.device, args.T, args.images_per_file, output_dir, args.print_interval,
+                           log, args.prompt_father, n_sop=args.n_sop)
         print(json.dumps(summary['final'], sort_keys=True), file=log)
     (output_dir / 'metrics.json').write_text(json.dumps(summary, indent=2) + '\n')
 if __name__=='__main__': main()

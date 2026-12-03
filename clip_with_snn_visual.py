@@ -1,5 +1,7 @@
 """CLIP inference wrapper using an SNN visual tower."""
 
+from contextlib import nullcontext
+
 import torch
 
 from CLIPs import CLIPAdapter
@@ -60,14 +62,16 @@ class CLIPWithSNNVisual(CLIPAdapter):
     def pool_dtype(self):
         return self._clip.pool_dtype
 
-    def encode_image(self, img, T):
+    def encode_image(self, img, T, *, counter=None):
         if T <= 0:
             raise ValueError("T must be positive")
         self.visual.reset_state()
         coded = None
         image_features = []
         for t in range(1, T + 1):
-            coded = self.coding.update(coded, self.visual(img), t)
+            with counter.step(t) if counter is not None else nullcontext():
+                spike = self.visual(img)
+            coded = self.coding.update(coded, spike, t)
             # Keep the encoder's state precision; cast only the pool input.
             if self.pool is None:
                 # ViT visual towers already return their projected class-token
