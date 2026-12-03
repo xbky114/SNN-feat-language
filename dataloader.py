@@ -3,7 +3,7 @@ from collections import defaultdict
 import json
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageOps
 import torch
 from torch.utils.data import DataLoader, Dataset
 
@@ -61,10 +61,13 @@ class DetectionDataset(Dataset):
     def __getitem__(self, index):
         record = self.images[index]
         with Image.open(self.image_root / record["file_name"]) as image:
+            expected_size = (record["width"], record["height"])
+            if image.size != expected_size:
+                image = ImageOps.exif_transpose(image)
+            if image.size != expected_size:
+                raise ValueError(f"COCO dimensions disagree with image {record['file_name']!r}")
             width, height = image.size
             pixels = self.preprocess(image.convert("RGB"))
-        if (width, height) != (record["width"], record["height"]):
-            raise ValueError(f"COCO dimensions disagree with image {record['file_name']!r}")
         target = {
             "image_id": record["id"], "width": width, "height": height,
             "annotations": self.annotations[record["id"]],
