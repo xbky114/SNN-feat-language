@@ -9,27 +9,43 @@ import torch
 from dataloader import DATASETS, build_dataloader
 from detection_metrics import DetectionMetrics
 from detectors import DETECTORS, get_detector
+from evaluation_log import evaluation_log
 from prompt import PROMPT_STRATEGIES, encode_prompts
 
 
 @torch.inference_mode()
-def evaluate(model, loader, device, strategy, timesteps=1):
+def evaluate(model, loader, device, strategy, timesteps=1, print_interval=20, log=None):
     """Run the same patch heads and evaluator for every ANN or SNN readout."""
-    if timesteps < 1:
-        raise ValueError("timesteps must be positive")
+    if min(timesteps, print_interval) < 1:
+        raise ValueError("timesteps and print_interval must be positive")
     categories = loader.dataset.categories
     text = encode_prompts(model, loader.dataset, strategy)
     levels = list(categories)
     query_counts = [len(categories[level]) for level in levels]
     queries = torch.cat([text[level] for level in levels]).to(device)
     metrics = [DetectionMetrics(categories) for _ in range(timesteps)]
-    for batch in loader:
+    samples = 0
+    for batch_no, batch in enumerate(loader, 1):
         images = batch["image"].to(device)
         for step, features in enumerate(model.visual_steps(images, timesteps)):
             boxes, regions, logits = model.predict(features, queries)
             by_level = dict(zip(levels, logits.split(query_counts, dim=-1)))
             metrics[step].update(batch["targets"], boxes, regions, by_level, text)
+        samples += images.shape[0]
+        if log is not None and (batch_no == 1 or batch_no % print_interval == 0):
+            stats = json.dumps(metrics[-1].path_summary(), allow_nan=False)
+            print(f"batch={batch_no} samples={samples} timestep={timesteps} {stats}",
+                  file=log, flush=True)
+    if log is not None:
+        print(f"computing mAP50 samples={samples} timesteps={timesteps}", file=log, flush=True)
     return [metric.compute() for metric in metrics]
+
+
+def positive_interval(value):
+    interval = int(value)
+    if interval < 1:
+        raise argparse.ArgumentTypeError("print interval must be positive")
+    return interval
 
 
 def evaluation_parser(description):
@@ -41,6 +57,8 @@ def evaluation_parser(description):
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--batch-size", type=int, default=1)
     parser.add_argument("--workers", type=int, default=0)
+    parser.add_argument("--print-interval", type=positive_interval, default=20,
+                        help="Log progress every N batches (default: 20)")
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     return parser
 
@@ -52,21 +70,26 @@ def load_experiment(args):
     return detector, loader
 
 
-def save_metrics(args, result):
+def save_metrics(args, result, log=None):
     summary = {"dataset": args.dataset, "detector": args.detector,
                "prompt": args.prompt, **result}
     args.output_dir.mkdir(parents=True, exist_ok=True)
     (args.output_dir / "metrics.json").write_text(
         json.dumps(summary, indent=2, allow_nan=False) + "\n", encoding="utf-8"
     )
-    print(json.dumps(summary.get("final", summary), allow_nan=False))
+    final = json.dumps(summary.get("final", summary), allow_nan=False)
+    print(final)
+    if log is not None:
+        print(final, file=log, flush=True)
 
 
 def main():
     args = evaluation_parser(__doc__).parse_args()
-    model, loader = load_experiment(args)
-    result, = evaluate(model, loader, args.device, args.prompt)
-    save_metrics(args, {"model": "ANN", **result})
+    with evaluation_log(args.output_dir, "evaluation.log", args) as log:
+        model, loader = load_experiment(args)
+        result, = evaluate(model, loader, args.device, args.prompt,
+                           print_interval=args.print_interval, log=log)
+        save_metrics(args, {"model": "ANN", **result}, log)
 
 
 if __name__ == "__main__":

@@ -37,14 +37,16 @@ done
 
 转换会写出视觉产物和同名 JSON 校准报告。SNN 评测按型号加载配套的 ANN 检测头与文本权重。转换时将 ANN 各张量的名称、形状、数据类型和内容，以及模型配置、词表、BPE 合并规则和文本上下文长度纳入 SHA-256 摘要。加载时会校验该摘要，允许使用内容相同的副本。缺少摘要的早期产物需重新转换。每个实验目录中的 `metrics.json` 记录[指标](METRICS.md)，SNN 的 `per_timestep` 按 1 到 T 排列，`final` 对应最后一步。
 
+ANN 和 SNN 评测分别在各自的输出目录写入 `evaluation.log`。日志包含运行参数、首批及每隔 `--print-interval` 个批次（默认 20）的累计样本数和检测框匹配统计，以及最终指标。SNN 的进度取第 T 步，完整的逐步结果在 `metrics.json`。
+
 ## 视觉 backbone 的 FLOPs 和 SOP
 
 从输入的 patch 投影算到 `DenseVision` 返回全部视觉 token。ANN 的 FLOPs 栏直接填单张图的标量乘加次数。SNN 每步把首层 patch 投影记为稠密 FLOPs；之后的固定权重投影按非零输入触发的连接数记 SOP，attention 矩阵乘法按两侧都非零的标量乘积数记 SOP。ECMT 时间补偿纳入计算，同一次补偿中可复用的相同乘积只记一次。归一化、激活、残差加法和神经元状态更新均跳过。检测头、文本查询和评测指标在统计范围之外。
 
-在 `ovd` 工作树根目录运行。ANN 命令使用本地的 `utils/ovd_count_ann_flops.py` 脚本：
+在 `ovd` 工作树根目录运行。ANN FLOPs 默认将运行日志 `flops.log` 和结果 `flops.json` 写入 `results/<detector>_ann`，可用 `--output-dir` 指定目录。
 
 ```bash
-python -m utils.ovd_count_ann_flops --detector owlvit-base-patch16
+python eval_ann_flops.py --detector owlvit-base-patch16
 python eval_snn_sop.py --dataset fsod --data data/fsod --detector owlvit-base-patch16 \
     --snn weights/fsod_owlvit-base-patch16_ecmt.pt --T 8 --n-sop 512 \
     --output-dir results/fsod/owlvit-base-patch16/ecmt

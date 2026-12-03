@@ -2,6 +2,7 @@
 
 from detector_with_snn_visual import DetectorWithSNNVisual
 from eval_ann import evaluate, evaluation_parser, load_experiment, save_metrics
+from evaluation_log import evaluation_log
 from to_snn import load_artifact
 from to_snn.coding import differential_coding, rate_coding
 
@@ -16,16 +17,17 @@ def main():
     args = parser.parse_args()
     if args.T < 1:
         parser.error("--T must be positive")
-    visual = load_artifact(args.snn, map_location=args.device)
-    for key in ("dataset", "detector"):
-        if visual.metadata.get(key) != getattr(args, key):
-            parser.error(f"SNN artifact {key} is {visual.metadata.get(key)!r}, expected {getattr(args, key)!r}")
-    detector, loader = load_experiment(args)
-    model = DetectorWithSNNVisual(detector, visual, CODINGS[args.coding]).eval()
-    results = evaluate(model, loader, args.device, args.prompt, args.T)
-    steps = [{"timestep": t, **result} for t, result in enumerate(results, 1)]
-    save_metrics(args, {"model": "SNN", "snn": args.snn, "coding": args.coding,
-                        "timesteps": args.T, "per_timestep": steps, "final": steps[-1]})
+    with evaluation_log(args.output_dir, "evaluation.log", args) as log:
+        visual = load_artifact(args.snn, map_location=args.device)
+        for key in ("dataset", "detector"):
+            if visual.metadata.get(key) != getattr(args, key):
+                parser.error(f"SNN artifact {key} is {visual.metadata.get(key)!r}, expected {getattr(args, key)!r}")
+        detector, loader = load_experiment(args)
+        model = DetectorWithSNNVisual(detector, visual, CODINGS[args.coding]).eval()
+        results = evaluate(model, loader, args.device, args.prompt, args.T, args.print_interval, log)
+        steps = [{"timestep": t, **result} for t, result in enumerate(results, 1)]
+        save_metrics(args, {"model": "SNN", "snn": args.snn, "coding": args.coding,
+                            "timesteps": args.T, "per_timestep": steps, "final": steps[-1]}, log)
 
 
 if __name__ == "__main__":

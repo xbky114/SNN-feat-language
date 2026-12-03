@@ -204,15 +204,10 @@ class DetectionMetrics:
         valid = precision[precision >= 0]
         return float(valid.mean()) if valid.size else None
 
-    def compute(self):
-        ap = {}
-        for level, ids in self.categories.items():
-            results = [self._category_ap(level, category) for category in ids]
-            valid = [v for v in results if v is not None]
-            ap[level] = sum(valid) / len(valid) if valid else None
+    def path_summary(self):
+        """Summarize running GT statistics without accumulating COCO AP."""
         matched = int(self._selected.sum())
         return {
-            "mAP50": ap,
             "selectivity": {level: int(count) / matched if matched else None
                             for level, count in zip(self.categories, self._selected)},
             "semantic_depth": self._depth_sum / matched if matched else None,
@@ -220,3 +215,11 @@ class DetectionMetrics:
             "valid_gt": self._valid_gt,
             "match_rate": matched / self._valid_gt if self._valid_gt else None,
         }
+
+    def compute(self):
+        ap = {}
+        for level, ids in self.categories.items():
+            results = [self._category_ap(level, category) for category in ids]
+            valid = [v for v in results if v is not None]
+            ap[level] = sum(valid) / len(valid) if valid else None
+        return {"mAP50": ap, **self.path_summary()}
