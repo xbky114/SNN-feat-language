@@ -6,3 +6,4 @@
 5. When a development plan is decided, strictly follow it. Do not implement less, and do not implement redundant features.
 6. Scripts which are not related to the core function of this codebase should be placed at tests/
 7. Unless required, do not change commited docs; Only create a new doc when content cannot be viewed as a chapter of existing doc.
+8. Respect .gitignore. Do not add files which should be ignored into git. Especially test scripts.
