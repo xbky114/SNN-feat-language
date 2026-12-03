@@ -16,7 +16,7 @@ def _coding(name):
     return value
 
 @torch.no_grad()
-def evaluate(model, loader, device, timesteps, print_interval, log=None, prompt_father=False):
+def evaluate(model, loader, device, timesteps, images_per_file, output_dir, print_interval, log=None, prompt_father=False):
     ds = loader.dataset
     levels = list(ds.class_names)
     names = ds.class_names
@@ -29,6 +29,8 @@ def evaluate(model, loader, device, timesteps, print_interval, log=None, prompt_
     depth = torch.zeros(timesteps)
     correct = {k: torch.zeros(timesteps) for k in levels}
     selected = {k: torch.zeros(timesteps) for k in levels}
+    shard = []
+    shard_no = 0
     for batch_no,batch in enumerate(loader,1):
         images = batch['image'].to(device)
         b = images.shape[0]
@@ -41,11 +43,17 @@ def evaluate(model, loader, device, timesteps, print_interval, log=None, prompt_
             correct[k] += (logits[k].argmax(2)==target[k][None,:]).sum(1).cpu()
             selected[k] += (path.argmax(2)==i).sum(1).cpu()
         total += b
+        shard.append({'path_logits':path.cpu(), **{f'logits_{k}':logits[k].cpu() for k in levels}})
+        if sum(x['path_logits'].shape[1] for x in shard) >= images_per_file:
+            torch.save({k: torch.cat([x[k] for x in shard], 1) for k in shard[0]}, output_dir / f'logits_{shard_no:05d}.pt')
+            shard = []
+            shard_no += 1
         if log and batch_no % print_interval == 0:
             print(f"batch={batch_no} samples={total} semantic_depth={depth[-1].item()/total:.6f} "
                   f"accuracy={json.dumps({k: correct[k][-1].item()/total for k in levels})} "
                   f"selectivity={json.dumps({k: selected[k][-1].item()/total for k in levels})}",
                   file=log, flush=True)
+    if shard: torch.save({k:torch.cat([x[k] for x in shard],1) for k in shard[0]}, output_dir/f'logits_{shard_no:05d}.pt')
     per=[{'timestep':i+1,'semantic_depth':depth[i].item()/total,'accuracy':{k:correct[k][i].item()/total for k in levels},'selectivity':{k:selected[k][i].item()/total for k in levels}} for i in range(timesteps)]
     return {'samples':total,'timesteps':timesteps,'final':per[-1],'per_timestep':per}
 
@@ -58,6 +66,7 @@ def main():
     parser.add_argument('--output-dir', required=True)
     parser.add_argument('--coding', required=True)
     parser.add_argument('--T', type=int, required=True)
+    parser.add_argument('--images-per-file', type=int, default=256)
     parser.add_argument('--batch-size', type=int, default=32)
     parser.add_argument('--workers', type=int, default=4)
     parser.add_argument('--device', default='cuda' if torch.cuda.is_available() else 'cpu')
@@ -72,7 +81,7 @@ def main():
     model = CLIPWithSNNVisual(ann, SNNArtifact.load(args.snn, map_location=args.device), _coding(args.coding))
     loader = build_dataloader(args.dataset, args.data, batch_size=args.batch_size, image_size=model.input_resolution, num_workers=args.workers)
     with (output_dir / 'evaluation.log').open('w') as log:
-        summary = evaluate(model, loader, args.device, args.T, args.print_interval, log, args.prompt_father)
+        summary = evaluate(model, loader, args.device, args.T, args.images_per_file, output_dir, args.print_interval, log, args.prompt_father)
         print(json.dumps(summary['final'], sort_keys=True), file=log)
     (output_dir / 'metrics.json').write_text(json.dumps(summary, indent=2) + '\n')
 if __name__=='__main__': main()
