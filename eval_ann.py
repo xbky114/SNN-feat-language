@@ -7,22 +7,25 @@ import torch
 
 from CLIPs import get_clip
 from dataloader import DATASETS, build_dataloader
-from prompt import build_prompt
+from prompt import build_vanilla_prompt, encode_enriched_prompts
 
 
 @torch.no_grad()
-def evaluate(model, loader, device="cpu", prompt_father=False):
+def evaluate(model, loader, device="cpu", enriched_prompt=False):
     dataset = loader.dataset
     names = dataset.class_names
     levels = list(names)
     index = {level: {name: i for i, name in enumerate(names[level])} for level in levels}
     prompts = {
-        "basic": [build_prompt(name) for name in names["basic"]],
-        "subordinate": [build_prompt(name, dataset.parent["subordinate"][name]) if prompt_father else build_prompt(name) for name in names["subordinate"]],
-        "fine_grained": [build_prompt(name, dataset.parent["fine_grained"][name]) if prompt_father else build_prompt(name) for name in names["fine_grained"]],
+        "basic": [build_vanilla_prompt(name) for name in names["basic"]],
+        "subordinate": [build_vanilla_prompt(name) for name in names["subordinate"]],
+        "fine_grained": [build_vanilla_prompt(name) for name in names["fine_grained"]],
     }
-    text = {level: model.encode_text(model.tokenize(prompts[level]).to(device)) for level in levels}
-    text = {level: value / value.norm(dim=-1, keepdim=True) for level, value in text.items()}
+    if enriched_prompt:
+        text = encode_enriched_prompts(model, dataset, device)
+    else:
+        text = {level: model.encode_text(model.tokenize(prompts[level]).to(device)) for level in levels}
+        text = {level: value / value.norm(dim=-1, keepdim=True) for level, value in text.items()}
     correct = {level: 0 for level in levels}
     selected = {level: 0 for level in levels}
     depth = 0.0
@@ -58,11 +61,11 @@ def main():
     parser.add_argument("--batch-size", type=int, default=128)
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
-    parser.add_argument("--prompt-father", action="store_true")
+    parser.add_argument("--enriched-prompt", action="store_true")
     args = parser.parse_args()
     model = get_clip(args.clip, device=args.device).eval()
     loader = build_dataloader(args.dataset, args.data, batch_size=args.batch_size, image_size=model.input_resolution, num_workers=args.workers)
-    summary = evaluate(model, loader, args.device, args.prompt_father)
+    summary = evaluate(model, loader, args.device, enriched_prompt=args.enriched_prompt)
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     (output_dir / "metrics.json").write_text(json.dumps(summary, indent=2) + "\n")

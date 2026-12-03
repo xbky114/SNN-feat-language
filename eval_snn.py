@@ -7,7 +7,7 @@ from CLIPs import get_clip
 from clip_with_snn_visual import CLIPWithSNNVisual
 from dataloader import DATASETS, build_dataloader
 from op_count import SNNOpsCounter
-from prompt import build_prompt
+from prompt import build_vanilla_prompt, encode_enriched_prompts
 from to_snn.prototype import SNNArtifact
 from to_snn.coding import CODING
 
@@ -17,7 +17,7 @@ def _coding(name):
     return value
 
 @torch.no_grad()
-def evaluate(model, loader, device, timesteps, print_interval, log=None, prompt_father=False,
+def evaluate(model, loader, device, timesteps, print_interval, log=None, enriched_prompt=False,
              n_sop=512):
     """Count the first n_sop images in loader order. Use a seeded shuffle for sampling."""
     if n_sop < 0:
@@ -27,10 +27,11 @@ def evaluate(model, loader, device, timesteps, print_interval, log=None, prompt_
     levels = list(ds.class_names)
     names = ds.class_names
     idx={k:{n:i for i,n in enumerate(names[k])} for k in levels}
-    prompts={'basic':[build_prompt(n) for n in names['basic']],
-             'subordinate':[build_prompt(n,ds.parent['subordinate'][n]) if prompt_father else build_prompt(n) for n in names['subordinate']],
-             'fine_grained':[build_prompt(n,ds.parent['fine_grained'][n]) if prompt_father else build_prompt(n) for n in names['fine_grained']]}
+    prompts={'basic':[build_vanilla_prompt(n) for n in names['basic']],
+             'subordinate':[build_vanilla_prompt(n) for n in names['subordinate']],
+             'fine_grained':[build_vanilla_prompt(n) for n in names['fine_grained']]}
     logits_text = {k: prompts[k] for k in levels}
+    text = encode_enriched_prompts(model, ds, device) if enriched_prompt else None
     total = 0
     depth = torch.zeros(timesteps)
     correct = {k: torch.zeros(timesteps) for k in levels}
@@ -46,7 +47,11 @@ def evaluate(model, loader, device, timesteps, print_interval, log=None, prompt_
                 features = torch.cat((features, remaining), dim=1)
         else:
             features = model.encode_image(images, timesteps)
-        logits={k:model.calc_logits_from_image_features(features,logits_text[k]) for k in levels}
+        if enriched_prompt:
+            normalized = features / features.norm(dim=-1, keepdim=True)
+            logits = {k: model.logit_scale.exp() * normalized @ text[k].to(dtype=normalized.dtype).T for k in levels}
+        else:
+            logits={k:model.calc_logits_from_image_features(features,logits_text[k]) for k in levels}
         target={k:torch.tensor([idx[k][v] for v in batch[k]],device=device) for k in levels}
         path=torch.stack([logits[k].gather(2,target[k][None,:,None].expand(timesteps,-1,1)).squeeze(-1) for k in levels],2)
         depth += (path.softmax(2)*torch.tensor([0.,.5,1.],device=device)).sum((1,2)).cpu()
@@ -81,7 +86,7 @@ def main():
     parser.add_argument('--workers', type=int, default=4)
     parser.add_argument('--device', default='cuda' if torch.cuda.is_available() else 'cpu')
     parser.add_argument('--print-interval', type=int, default=20)
-    parser.add_argument('--prompt-father', action='store_true')
+    parser.add_argument("--enriched-prompt", action="store_true")
     args = parser.parse_args()
     if args.T < 1:
         parser.error('--T must be positive')
@@ -94,7 +99,7 @@ def main():
     loader = build_dataloader(args.dataset, args.data, batch_size=args.batch_size, image_size=model.input_resolution, num_workers=args.workers)
     with (output_dir / 'evaluation.log').open('w') as log:
         summary = evaluate(model, loader, args.device, args.T, args.print_interval,
-                           log, args.prompt_father, n_sop=args.n_sop)
+                           log, enriched_prompt=args.enriched_prompt, n_sop=args.n_sop)
         print(json.dumps(summary['final'], sort_keys=True), file=log)
     (output_dir / 'metrics.json').write_text(json.dumps(summary, indent=2) + '\n')
 if __name__=='__main__': main()
