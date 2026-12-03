@@ -37,6 +37,21 @@ done
 
 转换会写出视觉产物和同名 JSON 校准报告。SNN 评测按型号加载配套的 ANN 检测头与文本权重。转换时将 ANN 各张量的名称、形状、数据类型和内容，以及模型配置、词表、BPE 合并规则和文本上下文长度纳入 SHA-256 摘要。加载时会校验该摘要，允许使用内容相同的副本。缺少摘要的早期产物需重新转换。每个实验目录中的 `metrics.json` 记录[指标](METRICS.md)，SNN 的 `per_timestep` 按 1 到 T 排列，`final` 对应最后一步。
 
+## 视觉 backbone 的 FLOPs 和 SOP
+
+从输入的 patch 投影算到 `DenseVision` 返回全部视觉 token。ANN 的 FLOPs 栏直接填单张图的标量乘加次数。SNN 每步把首层 patch 投影记为稠密 FLOPs；之后的固定权重投影按非零输入触发的连接数记 SOP，attention 矩阵乘法按两侧都非零的标量乘积数记 SOP。ECMT 时间补偿纳入计算，同一次补偿中可复用的相同乘积只记一次。归一化、激活、残差加法和神经元状态更新均跳过。检测头、文本查询和评测指标在统计范围之外。
+
+在 `ovd` 工作树根目录运行。ANN 命令使用本地的 `utils/ovd_count_ann_flops.py` 脚本：
+
+```bash
+python -m utils.ovd_count_ann_flops --detector owlvit-base-patch16
+python eval_snn_sop.py --dataset fsod --data data/fsod --detector owlvit-base-patch16 \
+    --snn weights/fsod_owlvit-base-patch16_ecmt.pt --T 8 --n-sop 512 \
+    --output-dir results/fsod/owlvit-base-patch16/ecmt
+```
+
+SOP 使用所选检测器的正式预处理和该数据集的校准产物。评测与校准 dataloader 默认按种子 0 无放回打乱，也可在构造时指定 `seed` 或 `shuffle=False`。SOP 默认抽取 512 张图，数据集较小时使用实际图片数。输出目录中的 `sop.log` 记录进度，`sop.json` 的 `sop_samples` 记录实际样本数，`per_timestep` 每行记录该步新增的 `flops_per_image` 和 `sop_per_image` 均值。
+
 ## 官方权重数值核对
 
 使用上例的 Google HF 权重，将同一套权重张量映射回 Flax 布局，在固定版本的 Scenic 原生模型上执行前向。输入是回归测试中的 128 × 96 RGB 图，查询是 `a bird`、`a cat` 和 `a tree`。比较全部 2,304 个 patch 的结果如下。框误差单位为原图像素，嵌入和 logits 为逐元素绝对误差。

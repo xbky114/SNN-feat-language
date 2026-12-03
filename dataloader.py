@@ -83,12 +83,14 @@ def _collate_detections(samples):
     return {"image": torch.stack(images), "targets": list(targets)}
 
 
-def build_dataloader(dataset, data, preprocess, batch_size=1, num_workers=4, *, hierarchy_file=None):
+def build_dataloader(dataset, data, preprocess, batch_size=1, num_workers=4, *,
+                     hierarchy_file=None, shuffle=True, seed=0):
     """Read a detection dataset using its SHiNe annotation file and image root."""
     if dataset not in DATASETS:
         raise ValueError(f"Unknown detection dataset {dataset!r}. Choose among {tuple(DATASETS)}.")
     instance = DetectionDataset(dataset, data, preprocess, hierarchy_file)
     return DataLoader(instance, batch_size=batch_size, num_workers=num_workers,
+                      shuffle=shuffle, generator=torch.Generator().manual_seed(seed),
                       collate_fn=_collate_detections)
 
 
@@ -112,6 +114,8 @@ class CalibrationImages(Dataset):
             return {"image": self.preprocess(image.convert("RGB"))}
 
 
-def build_calibration_loader(directory, preprocess, batch_size=1, num_workers=4):
+def build_calibration_loader(directory, preprocess, batch_size=1, num_workers=4, *,
+                             shuffle=True, seed=0):
     images = CalibrationImages(directory, preprocess)
-    return DataLoader(images, batch_size=batch_size, num_workers=num_workers)
+    return DataLoader(images, batch_size=batch_size, num_workers=num_workers,
+                      shuffle=shuffle, generator=torch.Generator().manual_seed(seed))
