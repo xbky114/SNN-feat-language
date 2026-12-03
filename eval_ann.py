@@ -27,8 +27,6 @@ def evaluate(model, loader, device="cpu", prompt_father=False):
     selected = {level: 0 for level in levels}
     depth = 0.0
     total = 0
-    saved = {level: [] for level in levels}
-    paths = []
     for batch in loader:
         images = batch["image"].to(device)
         batch_size = images.shape[0]
@@ -38,9 +36,6 @@ def evaluate(model, loader, device="cpu", prompt_father=False):
         targets = {level: torch.tensor([index[level][value] for value in batch[level]], device=device) for level in levels}
         path = torch.stack([logits[level][torch.arange(batch_size, device=device), targets[level]] for level in levels], dim=1)
         probabilities = path.softmax(dim=1)
-        paths.append(path.cpu())
-        for level in levels:
-            saved[level].append(logits[level].cpu())
         depth += (probabilities * torch.tensor([0.0, 0.5, 1.0], device=device)).sum(dim=1).sum().item()
         for i, level in enumerate(levels):
             correct[level] += (logits[level].argmax(dim=1) == targets[level]).sum().item()
@@ -51,8 +46,6 @@ def evaluate(model, loader, device="cpu", prompt_father=False):
         "semantic_depth": depth / total,
         "accuracy": {level: correct[level] / total for level in levels},
         "selectivity": {level: selected[level] / total for level in levels},
-        "_logits": {level: torch.cat(saved[level]) for level in levels},
-        "_path_logits": torch.cat(paths),
     }
 
 
@@ -70,11 +63,8 @@ def main():
     model = get_clip(args.clip, device=args.device).eval()
     loader = build_dataloader(args.dataset, args.data, batch_size=args.batch_size, image_size=model.input_resolution, num_workers=args.workers)
     summary = evaluate(model, loader, args.device, args.prompt_father)
-    logits = summary.pop("_logits")
-    path_logits = summary.pop("_path_logits")
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
-    torch.save({**{f"logits_{level}": value for level, value in logits.items()}, "path_logits": path_logits}, output_dir / "logits.pt")
     (output_dir / "metrics.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(json.dumps(summary))
 
