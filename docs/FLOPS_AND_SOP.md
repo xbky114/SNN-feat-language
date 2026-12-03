@@ -38,7 +38,7 @@ ANN 报一个数：一张图做一次前向的 FLOPs。SNN 每个时间步报两
 
 ## 运行和读取结果
 
-在项目根目录运行本地工具 `python -m utils.clip_count_ann_flops --clip openai_rn50`，终端会打印单张图的 ANN FLOPs 整数。把模型名换成 `openai_vit_B_16` 或 `openai_vit_L_14` 就能统计对应的 ViT。
+在项目根目录运行 `python eval_ann_flops.py --clip openai_rn50`，终端会打印单张图的 ANN FLOPs 整数，并将结果写到 `results/openai_rn50_ann/flops.json` 的 `flops_per_image` 字段。可用 `--output-dir` 指定目录，或把模型名换成 `openai_vit_B_16`、`openai_vit_L_14`。
 
 SNN 运算量用 `eval_snn_sop.py` 单独测量。例如在 ImageNet 抽取 512 张图测两个时间步：
 
