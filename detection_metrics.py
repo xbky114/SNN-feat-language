@@ -135,10 +135,12 @@ class DetectionMetrics:
         query = (indices % len(ids)).tolist()
         selected_boxes = boxes[indices // len(ids)].tolist()
         scores = values.tolist()
+        verified = target["verified_category_ids"][level] if "verified_category_ids" in target else None
         detections = [
             dict(id=i, image_id=image_id, category_id=ids[q], bbox=box,
                  area=box[2] * box[3], score=score)
             for i, (q, box, score) in enumerate(zip(query, selected_boxes, scores), 1)
+            if verified is None or ids[q] in verified
         ]
         active = {ann["category_id"] for ann in gt + detections}
         with redirect_stdout(StringIO()):

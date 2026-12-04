@@ -123,7 +123,7 @@ def save_metrics(args, result, log=None):
     _, checkpoint, revision = DETECTORS[args.detector]
     summary = {"dataset": args.dataset, "detector": args.detector,
                "checkpoint": checkpoint, "revision": revision, "prompt": args.prompt,
-               "nms_iou": args.nms_iou, **result}
+               "nms_iou": args.nms_iou, "ap_category_filter": "verified_per_image", **result}
     args.output_dir.mkdir(parents=True, exist_ok=True)
     (args.output_dir / "metrics.json").write_text(
         json.dumps(summary, indent=2, allow_nan=False) + "\n", encoding="utf-8"

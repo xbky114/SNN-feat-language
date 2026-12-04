@@ -35,10 +35,10 @@ class DetectionDataset(Dataset):
             self.parent[level] = {
                 int(child): ancestors[0] for child, ancestors in hierarchy[level]["parents"].items()
             }
-        leaf = levels[-1]
+        self.leaf_level = levels[-1]
         self.paths = {
-            child: (*reversed(hierarchy[leaf]["parents"][str(child)]), child)
-            for child in self.categories[leaf]
+            child: (*reversed(hierarchy[self.leaf_level]["parents"][str(child)]), child)
+            for child in self.categories[self.leaf_level]
         }
 
         annotation_file = root / "annotations" / annotations
@@ -72,6 +72,15 @@ class DetectionDataset(Dataset):
             "image_id": record["id"], "width": width, "height": height,
             "annotations": self.annotations[record["id"]],
         }
+        positive = set(record.get("pos_category_ids", ()))
+        positive.update(ann["category_id"] for ann in target["annotations"])
+        verified = {
+            level: {self.paths[leaf][depth] for leaf in positive}
+            for depth, level in enumerate(self.categories)
+        }
+        # A negative leaf label only verifies absence at the annotated level.
+        verified[self.leaf_level].update(record.get("neg_category_ids", ()))
+        target["verified_category_ids"] = verified
         if hasattr(self.preprocess, "resized_size"):
             target["resized_size"] = self.preprocess.resized_size(width, height)
             target["input_size"] = self.preprocess.size
