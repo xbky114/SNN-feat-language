@@ -24,7 +24,8 @@ def main():
                 parser.error(f"SNN artifact {key} is {visual.metadata.get(key)!r}, expected {getattr(args, key)!r}")
         detector, loader = load_experiment(args)
         model = DetectorWithSNNVisual(detector, visual, CODINGS[args.coding]).eval()
-        results = evaluate(model, loader, args.device, args.prompt, args.T, args.print_interval, log)
+        results = evaluate(model, loader, args.device, args.prompt, args.T, args.print_interval, log,
+                           nms_iou=args.nms_iou)
         steps = [{"timestep": t, **result} for t, result in enumerate(results, 1)]
         save_metrics(args, {"model": "SNN", "snn": args.snn, "coding": args.coding,
                             "timesteps": args.T, "per_timestep": steps, "final": steps[-1]}, log)

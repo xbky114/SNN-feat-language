@@ -12,7 +12,9 @@ git submodule update --init shine scenic Transformer-to-SNN-ECMT
 python -m pip install -r requirements-ovd.txt
 ```
 
-可选型号为 `owlvit-base-patch16`（默认）、`owlvit-base-patch32` 和 `owlvit-large-patch14`。三个入口都用 `--detector` 选择型号；首次加载从 Hugging Face 的同名 `google/` 仓库获取固定版本的权重及分词器，此后复用 Hugging Face 缓存。
+检测器使用 OWLv2。
+
+`--detector` 沿用 `owlvit-base-patch16`（默认）和 `owlvit-large-patch14`，分别加载 Google 的 OWLv2 B/16 和 L/14 ensemble 权重。原 B/32 选项缺少对应的官方 v2 权重，已移除。图像在右侧或底部补灰成正方形后缩放至 960 × 960 或 1008 × 1008。切换到 v2 后，已有 v1 视觉 SNN 产物需用相应数据集重新校准。
 
 ## 运行
 
@@ -56,7 +58,11 @@ SOP 使用所选检测器的正式预处理和该数据集的校准产物。评�
 
 ## 官方权重数值核对
 
-使用上例的 Google HF 权重，将同一套权重张量映射回 Flax 布局，在固定版本的 Scenic 原生模型上执行前向。输入是回归测试中的 128 × 96 RGB 图，查询是 `a bird`、`a cat` 和 `a tree`。比较全部 2,304 个 patch 的结果如下。框误差单位为原图像素，嵌入和 logits 为逐元素绝对误差。
+在 128 × 96 的非方形图像上，正式 OWLv2 B/16 ensemble 权重与 Hugging Face 原生模型的全部 3,600 个预测框和区域嵌入一致，分类 logits 的最大绝对误差为 7.63 × 10⁻⁶。
+
+### OWL-ViT v1 历史结果
+
+以下结果来自旧版 OWL-ViT B/16。实验使用 v1 的 Google HF 权重，将同一套权重张量映射回 Flax 布局，在固定版本的 Scenic 原生模型上执行前向。输入是回归测试中的 128 × 96 RGB 图，查询是 `a bird`、`a cat` 和 `a tree`。比较全部 2,304 个 patch 的结果如下。框误差单位为原图像素，嵌入和 logits 为逐元素绝对误差。
 
 | 输出 | 平均绝对误差 | 最大绝对误差 |
 |---|---:|---:|

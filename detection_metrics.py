@@ -9,15 +9,18 @@ from pycocotools.coco import COCO
 from pycocotools.cocoeval import COCOeval
 import torch
 import torch.nn.functional as F
+from torchvision.ops import batched_nms
 
 
 def _original_xywh(boxes, target):
     width, height = target["width"], target["height"]
     if "resized_size" in target:
+        # Older resize-then-pad transforms recorded the rounded short edge.
         resized_w, resized_h = target["resized_size"]
         sx = target["input_size"] * width / resized_w
         sy = target["input_size"] * height / resized_h
     else:
+        # OWLv2 pads at the source resolution, so both axes use one scale.
         sx = sy = max(width, height)
     raw_center = boxes.float() * boxes.new_tensor([sx, sy, sx, sy], dtype=torch.float32)
     raw = torch.cat([raw_center[:, :2] - raw_center[:, 2:] / 2, raw_center[:, 2:]], dim=1)
@@ -50,23 +53,44 @@ def _ap50_evaluator(gt=None, dt=None):
     return evaluator
 
 
-def _top_pairs(logits):
-    scores = logits.float().sigmoid().flatten()
-    count = min(300, scores.numel())
+def _ranked_prefix(scores, count):
     if count == scores.numel():
-        indices = scores.argsort(descending=True, stable=True)
-    else:
-        values, indices = scores.topk(count + 1)
-        indices = indices[:count]
-        if values[count - 1] == values[count]:
-            # Scenic breaks equal scores by ascending flattened patch/query
-            # index, including ties that straddle the cutoff.
-            higher = indices[values[:count] > values[count]]
-            tied = (scores == values[count]).nonzero().flatten()
-            indices = torch.cat([higher, tied[:count - higher.numel()]])
-        indices = indices.sort().values
-        indices = indices[scores[indices].argsort(descending=True, stable=True)]
-    return scores[indices], indices
+        return scores.argsort(descending=True, stable=True)
+    values, indices = scores.topk(count + 1)
+    indices = indices[:count]
+    if values[count - 1] == values[count]:
+        # Scenic breaks ties by flat patch/query index, even across the cutoff.
+        higher = indices[values[:count] > values[count]]
+        tied = (scores == values[count]).nonzero().flatten()
+        indices = torch.cat([higher, tied[:count - higher.numel()]])
+    indices = indices.sort().values
+    return indices[scores[indices].argsort(descending=True, stable=True)]
+
+
+def _top_pairs(logits, boxes=None, nms_iou=None):
+    scores = logits.float().sigmoid().flatten()
+    total = scores.numel()
+    limit = min(300, total)
+    if nms_iou is None or not total:
+        indices = _ranked_prefix(scores, limit)
+        return scores[indices], indices
+
+    # batched_nms expects nonnegative corner coordinates. Translation preserves IoU.
+    corners = torch.cat([boxes[:, :2], boxes[:, :2] + boxes[:, 2:]], dim=1).float()
+    corners = corners - corners.min()
+    nclasses = logits.shape[-1]
+    count = min(800, total)
+    while True:
+        indices = _ranked_prefix(scores, count)
+        # Unique priorities preserve the tie order on both CPU and CUDA.
+        rank = torch.arange(count, 0, -1, device=scores.device, dtype=torch.float32)
+        kept = batched_nms(corners[indices // nclasses], rank, indices % nclasses, nms_iou)
+        if kept.numel() >= limit or count == total:
+            indices = indices[kept[:limit]]
+            return scores[indices], indices
+        # Lower-ranked pairs cannot suppress earlier survivors. Extend the
+        # prefix until its first 300 survivors equal those of exhaustive NMS.
+        count = min(2 * count, total)
 
 
 class DetectionMetrics:
@@ -77,7 +101,10 @@ class DetectionMetrics:
     time steps can stream updates without retaining dense detector outputs.
     """
 
-    def __init__(self, categories):
+    def __init__(self, categories, nms_iou=None):
+        if nms_iou is not None and not 0 <= nms_iou <= 1:
+            raise ValueError("nms_iou must be between 0 and 1")
+        self.nms_iou = nms_iou
         self.categories = {level: list(names) for level, names in categories.items()}
         self._columns = {
             level: {cat: col for col, cat in enumerate(ids)}
@@ -104,7 +131,7 @@ class DetectionMetrics:
             # locally for this one-image evaluation, preserving every instance.
             gt.append(dict(ann, id=i, image_id=image_id, category_id=ann["path"][depth]))
 
-        values, indices = _top_pairs(logits)
+        values, indices = _top_pairs(logits, boxes, self.nms_iou)
         query = (indices % len(ids)).tolist()
         selected_boxes = boxes[indices // len(ids)].tolist()
         scores = values.tolist()

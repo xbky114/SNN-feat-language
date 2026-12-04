@@ -3,17 +3,20 @@
 from .base import DetectorAdapter
 from .owlvit import load_owlvit
 
-# Each public model name identifies one official Hugging Face release.
+# Keep the experiment names stable while pinning the OWLv2 ensemble releases.
 DETECTORS = {
-    "owlvit-base-patch16": (load_owlvit, "4b420debb9c806fc4caf9ecc8efb72208c0db892"),
-    "owlvit-base-patch32": (load_owlvit, "cbc355fb364588351c5d51c7f74465e8e7ec6f72"),
-    "owlvit-large-patch14": (load_owlvit, "faf39bb4c1f3ff75544daacd5fd327e9101ecff7"),
+    "owlvit-base-patch16": (
+        load_owlvit, "google/owlv2-base-patch16-ensemble", "cfd3195ba4ea9592eec887ded089f4c08eff231d",
+    ),
+    "owlvit-large-patch14": (
+        load_owlvit, "google/owlv2-large-patch14-ensemble", "95e26936e865f87db1742128404b3c035d47d89d",
+    ),
 }
 
 
 def get_detector(name, device) -> DetectorAdapter:
     try:
-        load, revision = DETECTORS[name]
+        load, location, revision = DETECTORS[name]
     except KeyError:
         raise ValueError(f"Unknown detector {name!r}. Available detectors: {', '.join(DETECTORS)}") from None
-    return load(name, revision, device)
+    return load(name, location, revision, device)

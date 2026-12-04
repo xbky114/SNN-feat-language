@@ -1,4 +1,4 @@
-"""Dense OWL-ViT vision tower with explicit ECMT operations."""
+"""Dense OWLv2 vision tower with explicit ECMT operations."""
 
 import torch
 from torch import nn

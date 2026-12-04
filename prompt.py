@@ -26,8 +26,8 @@ def _shine(model, dataset):
             descendants[level][class_id].append(len(sentences))
         sentences.append("a " + ", which is a ".join(reversed(names)))
 
-    # SHiNe weights every descendant leaf equally, averaging raw projections.
-    leaf_features = _encode(model, sentences)
+    # Each descendant leaf contributes a unit vector to its ancestors' means.
+    leaf_features = F.normalize(_encode(model, sentences), dim=-1)
     result = {}
     for level, classes in dataset.categories.items():
         means = [leaf_features[descendants[level][class_id]].mean(0) for class_id in classes]

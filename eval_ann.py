@@ -14,7 +14,7 @@ from prompt import PROMPT_STRATEGIES, encode_prompts
 
 
 @torch.inference_mode()
-def evaluate(model, loader, device, strategy, timesteps=1, print_interval=20, log=None):
+def evaluate(model, loader, device, strategy, timesteps=1, print_interval=20, log=None, *, nms_iou=None):
     """Run the same patch heads and evaluator for every ANN or SNN readout."""
     if min(timesteps, print_interval) < 1:
         raise ValueError("timesteps and print_interval must be positive")
@@ -23,7 +23,7 @@ def evaluate(model, loader, device, strategy, timesteps=1, print_interval=20, lo
     levels = list(categories)
     query_counts = [len(categories[level]) for level in levels]
     queries = torch.cat([text[level] for level in levels]).to(device)
-    metrics = [DetectionMetrics(categories) for _ in range(timesteps)]
+    metrics = [DetectionMetrics(categories, nms_iou=nms_iou) for _ in range(timesteps)]
     samples = 0
     for batch_no, batch in enumerate(loader, 1):
         images = batch["image"].to(device)
@@ -48,12 +48,24 @@ def positive_interval(value):
     return interval
 
 
+def iou_threshold(value):
+    iou = float(value)
+    if not 0 <= iou <= 1:
+        raise argparse.ArgumentTypeError("NMS IoU must be between 0 and 1")
+    return iou
+
+
 def evaluation_parser(description):
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--dataset", choices=DATASETS, required=True)
     parser.add_argument("--data", required=True, help="Root of the released SHiNe dataset")
     parser.add_argument("--detector", choices=DETECTORS, default="owlvit-base-patch16")
     parser.add_argument("--prompt", choices=PROMPT_STRATEGIES, default="basic")
+    nms = parser.add_mutually_exclusive_group()
+    nms.add_argument("--nms-iou", type=iou_threshold,
+                     help="Enable per-class NMS at this IoU before global Top-300")
+    nms.add_argument("--no-nms", dest="nms_iou", action="store_const", const=None,
+                     help="Use the default Scenic Top-300 without NMS")
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--batch-size", type=int, default=1)
     parser.add_argument("--workers", type=int, default=0)
@@ -71,8 +83,10 @@ def load_experiment(args):
 
 
 def save_metrics(args, result, log=None):
+    _, checkpoint, revision = DETECTORS[args.detector]
     summary = {"dataset": args.dataset, "detector": args.detector,
-               "prompt": args.prompt, **result}
+               "checkpoint": checkpoint, "revision": revision, "prompt": args.prompt,
+               "nms_iou": args.nms_iou, **result}
     args.output_dir.mkdir(parents=True, exist_ok=True)
     (args.output_dir / "metrics.json").write_text(
         json.dumps(summary, indent=2, allow_nan=False) + "\n", encoding="utf-8"
@@ -88,7 +102,7 @@ def main():
     with evaluation_log(args.output_dir, "evaluation.log", args) as log:
         model, loader = load_experiment(args)
         result, = evaluate(model, loader, args.device, args.prompt,
-                           print_interval=args.print_interval, log=log)
+                           print_interval=args.print_interval, log=log, nms_iou=args.nms_iou)
         save_metrics(args, {"model": "ANN", **result}, log)
 
 

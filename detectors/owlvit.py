@@ -1,35 +1,28 @@
-"""OWL-ViT v1 in PyTorch, with the Scenic detection evaluation transform."""
+"""OWLv2 detector with dense patch features for ANN and ECMT evaluation."""
 
 import hashlib
 import json
 
 import numpy as np
 import torch
-from torch.nn import functional as F
 
 from .base import DetectorAdapter
 from .owlvit_visual import DenseVision
 
 
 class ScenicPreprocess:
-    """Resize with TF's half-pixel bilinear convention, pad bottom/right, normalize."""
+    """Pad bottom/right with gray, resize the square, then apply CLIP normalization."""
 
     def __init__(self, size):
-        self.size = size
-        self.mean = torch.tensor([0.48145466, 0.4578275, 0.40821073])[:, None, None]
-        self.std = torch.tensor([0.26862954, 0.26130258, 0.27577711])[:, None, None]
+        from transformers import Owlv2ImageProcessor
 
-    def resized_size(self, width, height):
-        ratio = np.float32(max(width, height)) / np.float32(self.size)
-        fitted = np.minimum(np.array([width, height], np.float32) / ratio, self.size)
-        return tuple(max(1, int(length)) for length in fitted)
+        self.size = size
+        self.processor = Owlv2ImageProcessor(size={"height": size, "width": size})
 
     def __call__(self, image):
-        width, height = self.resized_size(*image.size)
-        rgb = torch.from_numpy(np.array(image.convert("RGB"))).permute(2, 0, 1).float() * (1 / 255)
-        resized = F.interpolate(rgb[None], size=(height, width), mode="bilinear", align_corners=False)[0]
-        padded = F.pad(resized, (0, self.size - width, 0, self.size - height))
-        return (padded - self.mean) / self.std
+        rgb = np.asarray(image.convert("RGB")).transpose(2, 0, 1)
+        pixels = self.processor(images=rgb, input_data_format="channels_first")["pixel_values"][0]
+        return torch.from_numpy(pixels)
 
 
 class OwlViTDetector(DetectorAdapter):
@@ -37,19 +30,15 @@ class OwlViTDetector(DetectorAdapter):
         super().__init__()
         self.name = name
         self.config = config = model.config
-        self.visual = DenseVision(model.owlvit.vision_model)
+        self.visual = DenseVision(model.owlv2.vision_model)
         self.preprocess = ScenicPreprocess(config.vision_config.image_size)
-        self.text_model = model.owlvit.text_model
-        self.text_projection = model.owlvit.text_projection
+        self.text_model = model.owlv2.text_model
+        self.text_projection = model.owlv2.text_projection
         self.tokenizer = tokenizer
         self.context_length = config.text_config.max_position_embeddings
         self.merge_norm = model.layer_norm
         self.class_head = model.class_head
         self.box_head = model.box_head
-        # The original Flax merged_class_token LayerNorm uses its 1e-6
-        # default, and the box MLP uses the tanh approximation of GELU.
-        self.merge_norm.eps = 1e-6
-        self.box_head.gelu.approximate = "tanh"
         grid = config.vision_config.image_size // config.vision_config.patch_size
         self.register_buffer("box_bias", model.compute_box_bias(torch.empty(1, grid, grid, 1)))
 
@@ -96,10 +85,9 @@ class OwlViTDetector(DetectorAdapter):
         return boxes, regions, logits
 
 
-def load_owlvit(name, revision, device):
-    from transformers import CLIPTokenizer, OwlViTForObjectDetection
+def load_owlvit(name, location, revision, device):
+    from transformers import CLIPTokenizer, Owlv2ForObjectDetection
 
-    location = f"google/{name}"
-    model = OwlViTForObjectDetection.from_pretrained(location, revision=revision)
+    model = Owlv2ForObjectDetection.from_pretrained(location, revision=revision)
     tokenizer = CLIPTokenizer.from_pretrained(location, revision=revision)
     return OwlViTDetector(model, tokenizer, name).to(device).eval()

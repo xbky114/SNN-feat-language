@@ -1,6 +1,8 @@
 torch>=2.1
+torchvision>=0.16
 transformers==4.37.2
 pillow
 numpy<2
+scipy>=1.6
 pycocotools>=2.0.7
 PyYAML
