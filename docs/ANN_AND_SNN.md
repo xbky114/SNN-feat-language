@@ -16,6 +16,8 @@ python -m pip install -r requirements-ovd.txt
 
 `--detector` 沿用 `owlvit-base-patch16`（默认）和 `owlvit-large-patch14`，分别加载 Google 的 OWLv2 B/16 和 L/14 ensemble 权重。原 B/32 选项缺少对应的官方 v2 权重，已移除。图像在右侧或底部补灰成正方形后缩放至 960 × 960 或 1008 × 1008。切换到 v2 后，已有 v1 视觉 SNN 产物需用相应数据集重新校准。
 
+ANN 评测的 `--precision auto` 在支持 Flash Attention 的 CUDA 设备上，将模型浮点权重和视觉输入转为 FP16，并用 Flash Attention 计算视觉自注意力。CPU 和缺少该内核的设备使用 FP32。`--precision fp32` 可在同一设备复现显式注意力基线，`--precision fp16` 要求使用 FP16 Flash Attention。ANN 的 `metrics.json` 记录本次实际使用的 `precision` 和 `attention`。ECMT 校准和 SNN 评测继续使用显式的 FP32 视觉运算。
+
 ## 运行
 
 以下命令假设已按[数据说明](DATASETS.md)解包两个数据集，并分别准备好校准图像目录。两个转换产物从同一份 ANN 检测权重独立校准。示例逐步评测到 T=8，使用率编码。稠密注意力需要较多显存，默认 batch size 为 1。

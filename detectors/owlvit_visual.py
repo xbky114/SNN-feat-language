@@ -2,8 +2,42 @@
 
 import torch
 from torch import nn
+from torch.nn import functional as F
+
+try:
+    from torch.nn.attention import SDPBackend, sdpa_kernel
+except ImportError:  # PyTorch 2.1 and 2.2
+    sdpa_kernel = None
 
 from to_snn.prototype import ConversionPlan, ConversionTarget
+
+
+def _flash_attention(query, key, value, scale=None):
+    if sdpa_kernel is None:
+        backend = torch.backends.cuda.sdp_kernel(enable_flash=True, enable_math=False,
+                                                 enable_mem_efficient=False)
+    else:
+        backend = sdpa_kernel(SDPBackend.FLASH_ATTENTION)
+    with backend:
+        return F.scaled_dot_product_attention(query, key, value, scale=scale)
+
+
+def supports_fp16_flash(device):
+    device = torch.device(device)
+    if device.type != "cuda" or not torch.cuda.is_available():
+        return False
+    if torch.cuda.get_device_capability(device)[0] < 8:
+        return False
+    # Probe the actual PyTorch build with the 64-wide heads used by both OWLv2 towers.
+    query = torch.zeros(1, 1, 8, 64, dtype=torch.float16, device=device)
+    try:
+        _flash_attention(query, query, query)
+    except RuntimeError as error:
+        message = str(error).lower()
+        if "no available kernel" in message or "not compiled with flash" in message:
+            return False
+        raise
+    return True
 
 
 class Matmul(nn.Module):
@@ -12,6 +46,9 @@ class Matmul(nn.Module):
 
 
 class VisionAttention(nn.Module):
+    # Older serialized ECMT modules also use the explicit operations below.
+    use_flash_attention = False
+
     def __init__(self, attention):
         super().__init__()
         self.heads = attention.num_heads
@@ -36,12 +73,16 @@ class VisionAttention(nn.Module):
 
     def forward(self, x):
         x = self.qkv_input(x)
-        query = self._split_heads(self.query(self.q_proj(x))) * self.scale
+        query = self._split_heads(self.query(self.q_proj(x)))
         key = self._split_heads(self.key(self.k_proj(x)))
         value = self._split_heads(self.value(self.v_proj(x)))
-        scores = self.qk(query, key.transpose(-1, -2))
-        weights = self.probabilities(self.softmax(scores))
-        attended = self.av(weights, value).transpose(1, 2).reshape_as(x)
+        if self.use_flash_attention:
+            attended = _flash_attention(query, key, value, scale=self.scale)
+        else:
+            scores = self.qk(query * self.scale, key.transpose(-1, -2))
+            weights = self.probabilities(self.softmax(scores))
+            attended = self.av(weights, value)
+        attended = attended.transpose(1, 2).reshape_as(x)
         return self.out_proj(self.out_input(attended))
 
 

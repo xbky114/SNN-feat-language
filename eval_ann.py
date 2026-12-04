@@ -10,6 +10,7 @@ import torch
 from dataloader import DATASETS, build_dataloader
 from detection_metrics import DetectionMetrics
 from detectors import DETECTORS, get_detector
+from detectors.owlvit_visual import supports_fp16_flash
 from evaluation_log import evaluation_log
 from prompt import PROMPT_STRATEGIES, encode_prompts
 
@@ -134,13 +135,28 @@ def save_metrics(args, result, log=None):
 
 
 def main():
-    args = evaluation_parser(__doc__).parse_args()
+    parser = evaluation_parser(__doc__)
+    parser.add_argument("--precision", choices=("auto", "fp16", "fp32"), default="auto",
+                        help="Use FP16 with Flash Attention, or the FP32 reference path "
+                             "(auto selects FP16 when CUDA Flash Attention is available)")
+    args = parser.parse_args()
+    if args.precision != "fp32":
+        if supports_fp16_flash(args.device):
+            args.precision = "fp16"
+        elif args.precision == "fp16":
+            parser.error("--precision fp16 requires CUDA with FP16 Flash Attention support")
+        else:
+            args.precision = "fp32"
     with prompt_outputs(args) as (outputs, logs):
         model, loader = load_experiment(args)
+        if args.precision == "fp16":
+            model.enable_fp16_flash_attention()
         results = evaluate_prompts(model, loader, args.device, args.prompts,
                                    print_interval=args.print_interval, logs=logs, nms_iou=args.nms_iou)
+        attention = "flash" if args.precision == "fp16" else "eager"
         for prompt, (result,) in results.items():
-            save_metrics(outputs[prompt], {"model": "ANN", **result}, logs[prompt])
+            save_metrics(outputs[prompt], {"model": "ANN", "precision": args.precision,
+                                          "attention": attention, **result}, logs[prompt])
 
 
 if __name__ == "__main__":

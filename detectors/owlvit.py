@@ -71,6 +71,11 @@ class OwlViTDetector(DetectorAdapter):
     def conversion_plan(self):
         return self.visual.conversion_plan(self.name)
 
+    def enable_fp16_flash_attention(self):
+        self.half()
+        for block in self.visual.blocks:
+            block.attention.use_flash_attention = True
+
     def encode_text(self, texts):
         tokens = self.tokenizer(texts, padding="max_length", truncation=True,
                                 max_length=self.context_length, return_tensors="pt")
