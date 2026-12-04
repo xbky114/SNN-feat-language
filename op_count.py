@@ -149,7 +149,10 @@ class SNNOpsCounter:
         if timestep not in self._steps:
             self._steps[timestep] = _StepCounter(self._coverage_cache, self._parameter_ids)
         counts = self._steps[timestep]
+        # A compact model widens the patch weight afresh for each invocation.
+        counts.input_weight = None
         with ExitStack() as scope:
+            scope.callback(setattr, counts, "input_weight", None)
             for module in self._compensations:
                 scope.enter_context(module.register_forward_pre_hook(counts.begin_compensation))
                 scope.enter_context(module.register_forward_hook(counts.end_compensation))

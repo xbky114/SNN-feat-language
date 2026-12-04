@@ -351,11 +351,18 @@ def convert(visual, plan, params, calibration_loader=None, **_kwargs):
             }
     model = copy.deepcopy(visual).eval()
     _replace(model, plan, thresholds, params)
-    model.float()
+    compact = hasattr(model, "prepare_fp16_ecmt") and state.dtype == torch.float16
+    if compact:
+        model.prepare_fp16_ecmt(params.fused)
+    else:
+        model.float()
     info = {"params": {k: getattr(params, k) for k in params.__dataclass_fields__},
             "thresholds": thresholds,
             "targets": [{"path": t.path, "kind": t.kind} for t in plan.targets]}
     artifact = SNNArtifact(model, params, plan).eval()
+    if compact:
+        artifact.metadata.update(source_precision="fp16", weight_precision="fp16",
+                                 state_precision="fp32", fused_updates=params.fused)
     artifact.reset_state()
     print(f"[ECMT] conversion finished (targets={len(plan.targets)})", flush=True)
     return artifact, info

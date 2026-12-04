@@ -33,6 +33,9 @@ class SNNArtifact(nn.Module):
         self.metadata = dict(metadata or {})
 
     def forward(self, x):
+        if self.metadata.get("weight_precision") == "fp16":
+            with torch.no_grad(), torch.autocast(x.device.type, enabled=False):
+                return self.model(x)
         return self.model(x)
 
     def _checkpoint(self):

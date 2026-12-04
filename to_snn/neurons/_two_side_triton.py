@@ -4,17 +4,27 @@ import torch
 import triton
 import triton.language as tl
 
+try:
+    from triton.language.math import mul_rn
+except ImportError:
+    from triton.language.extra.cuda.libdevice import mul_rn
+
 
 @triton.jit
 def _step_kernel(
     x_ptr, mem_ptr, cumulative_ptr, pos_ptr, neg_ptr,
     spike_ptr, next_mem_ptr, next_cumulative_ptr,
     n_elements, k: tl.constexpr, block: tl.constexpr,
+    previous_scaled_ptr=None, timestep=0, scale_probability: tl.constexpr = False,
 ):
     offsets = tl.program_id(0) * block + tl.arange(0, block)
     mask = offsets < n_elements
     dtype = x_ptr.dtype.element_ty
     x = tl.load(x_ptr + offsets, mask, other=0).to(tl.float32)
+    if scale_probability:
+        scaled = mul_rn(x, timestep * 1.)
+        x = scaled - tl.load(previous_scaled_ptr + offsets, mask, other=0.)
+        tl.store(previous_scaled_ptr + offsets, scaled, mask)
     mem = tl.load(mem_ptr + offsets, mask, other=0).to(tl.float32)
     cumulative = tl.load(cumulative_ptr + offsets, mask, other=0).to(tl.float32)
     charged = (mem + x).to(dtype).to(tl.float32)
@@ -55,3 +65,13 @@ def step(x, mem, cumulative, positive_levels, negative_levels):
             positive_levels.numel(), 256, num_warps=4,
         )
     return spike, next_mem, next_cumulative
+
+
+def scaled_step(probability, previous_scaled, timestep, mem, cumulative, positive, negative):
+    spike = torch.empty_like(probability)
+    size = probability.numel()
+    with torch.cuda.device(probability.device):
+        _step_kernel[(triton.cdiv(size, 512),)](
+            probability, mem, cumulative, positive, negative, spike, mem, cumulative,
+            size, positive.numel(), 512, previous_scaled, timestep, True, num_warps=4)
+    return spike

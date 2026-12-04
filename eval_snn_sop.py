@@ -7,7 +7,7 @@ import torch
 
 from dataloader import DATASETS, build_dataloader
 from detectors import DETECTORS, get_detector
-from detector_with_snn_visual import verify_checkpoint
+from detector_with_snn_visual import prepare_detector
 from evaluation_log import evaluation_log
 from op_count import SNNOpsCounter
 from to_snn.prototype import SNNArtifact
@@ -65,7 +65,7 @@ def main():
             if visual.metadata.get(key) != getattr(args, key):
                 parser.error(f"SNN artifact {key} differs from the selected {key}")
         detector = get_detector(args.detector, device="cpu")
-        verify_checkpoint(detector, visual)
+        prepare_detector(detector, visual)
         loader = build_dataloader(args.dataset, args.data, detector.preprocess,
                                   batch_size=args.batch_size, num_workers=args.workers)
         del detector

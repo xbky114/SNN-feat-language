@@ -6,6 +6,7 @@ from torch import nn
 try:
     import triton  # noqa: F401
     from ._two_side_triton import step as _fused_step
+    from ._two_side_triton import scaled_step as _scaled_step
 except Exception:  # pragma: no cover - exercised when Triton is absent/broken
     _fused_step = None
 
@@ -123,6 +124,20 @@ class TwoSide(nn.Module):
                 and self.cumulative_out.dtype == x.dtype
                 and x.is_contiguous() and self.mem.is_contiguous()
                 and self.cumulative_out.is_contiguous())
+
+    def forward_scaled(self, probability, previous_scaled, step):
+        """Advance one FP32 probability step, preserving the native softmax reduction."""
+        if self.T == 0:
+            self._initialize(probability)
+        if self._can_fuse(probability) and previous_scaled.is_contiguous():
+            spike = _scaled_step(probability, previous_scaled, step, self.mem,
+                                 self.cumulative_out, self._positive_levels, self._negative_levels)
+            self.T += 1
+            return spike
+        scaled = probability * step
+        delta = scaled - previous_scaled
+        previous_scaled.copy_(scaled)
+        return self(delta)
 
     def reset_state(self):
         self.T = 0

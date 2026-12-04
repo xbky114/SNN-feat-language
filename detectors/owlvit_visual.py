@@ -40,6 +40,16 @@ def supports_fp16_flash(device):
     return True
 
 
+def resolve_ann_precision(precision, device):
+    if precision == "fp32":
+        return "fp32"
+    if supports_fp16_flash(device):
+        return "fp16"
+    if precision == "fp16":
+        raise ValueError("--precision fp16 requires CUDA with FP16 Flash Attention support")
+    return "fp32"
+
+
 class Matmul(nn.Module):
     def forward(self, left, right):
         return torch.matmul(left, right)
@@ -114,9 +124,40 @@ class DenseVision(nn.Module):
         self.blocks = nn.Sequential(*(VisionBlock(layer) for layer in vision.encoder.layers))
         self.post_norm = vision.post_layernorm
 
+    def prepare_fp16_ecmt(self, fused):
+        """Prepare the converted copy of a half-precision ANN for explicit FP32 recurrence."""
+        from to_snn.ECMT.precision import CompensatedSoftmaxSpikes, wrap_fp32_affines
+
+        wrap_fp32_affines(self)
+        for block in self.blocks:
+            attention = block.attention
+            attention.use_flash_attention = False
+            if fused:
+                attention.qk.fuse_updates = attention.av.fuse_updates = True
+                attention.probabilities = CompensatedSoftmaxSpikes(
+                    attention.softmax.function, attention.probabilities[1])
+                attention.softmax = nn.Identity()
+
+    def embed_pixels(self, pixels):
+        return self.embeddings(pixels.to(self.embeddings.patch_embedding.weight.dtype))
+
     def forward(self, pixels):
-        tokens = self.embeddings(pixels.to(self.embeddings.patch_embedding.weight.dtype))
-        return self.post_norm(self.blocks(self.pre_norm(tokens)))
+        return self.post_norm(self.blocks(self.pre_norm(self.embed_pixels(pixels))))
+
+    @torch.no_grad()
+    def ecmt_steps(self, pixels, timesteps):
+        """Run all timesteps of a block before releasing its attention histories."""
+        with torch.autocast(pixels.device.type, enabled=False):
+            steps = [self.embed_pixels(pixels)] * timesteps
+            for layer in (self.pre_norm, *self.blocks, self.post_norm):
+                try:
+                    for i, tokens in enumerate(steps):
+                        steps[i] = layer(tokens)
+                finally:
+                    for module in layer.modules():
+                        if hasattr(module, "reset_state"):
+                            module.reset_state()
+        return steps
 
     def conversion_plan(self, backend):
         per_block = (

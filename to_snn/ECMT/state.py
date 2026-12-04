@@ -7,6 +7,8 @@ from typing import Callable, Optional
 import torch
 from torch import nn
 
+from .precision import FP32Affine, attention_kernels
+
 
 class _Callable(nn.Module):
     def __init__(self, function: Callable):
@@ -65,7 +67,7 @@ class ExpectationCompensation(nn.Module):
             self.reset_state()
         if self.steps == 0:
             state_dtype = self._state_dtype(value)
-            if isinstance(self.function, nn.Module):
+            if not isinstance(self.function, FP32Affine):
                 self.function.float()
             self._total = value.detach().to(dtype=state_dtype).clone()
             self._input_dtype = value.dtype
@@ -84,6 +86,8 @@ class ExpectationCompensation(nn.Module):
 
 class MatrixProductCompensation(nn.Module):
     """Apply ECMT's two-input expectation-compensation recurrence."""
+
+    fuse_updates = False
 
     def __init__(self, operator: Optional[Callable] = None):
         super().__init__()
@@ -136,26 +140,33 @@ class MatrixProductCompensation(nn.Module):
         if self.steps == 0:
             self._left = left_state.detach().clone()
             self._right = right_state.detach().clone()
-            self._product = self.operator(left_state, right_state).detach().clone()
+            product = self.operator(left_state, right_state)
+            self._product = product.detach().clone()
             self._left_input_dtype = left.dtype
             self._right_input_dtype = right.dtype
             self.steps = 1
-            return self.operator(left_state, right_state).to(left.dtype)
+            return product.to(left.dtype)
 
-        old_left = self._left
-        old_right = self._right
         old_product = self._product
         old_steps = self.steps
         current_product = self.operator(left_state, right_state)
-        increment = (
-            current_product
-            + self.operator(left_state, old_right)
-            + self.operator(old_left, right_state)
-        )
-        self._left = old_left + left_state.detach()
-        self._right = old_right + right_state.detach()
-        self._product = old_product + increment.detach()
+        fused = (self.fuse_updates and attention_kernels is not None and current_product.is_cuda
+                 and current_product.dtype == torch.float32 and current_product.is_contiguous()
+                 and current_product.numel() > 0)
+        if fused:
+            attention_kernels.update(old_product, current_product, self.operator(left_state, self._right),
+                                     self.operator(self._left, right_state))
+        else:
+            increment = (current_product + self.operator(left_state, self._right)
+                         + self.operator(self._left, right_state))
+            self._product = old_product + increment.detach()
+        self._left = self._left + left_state.detach()
+        self._right = self._right + right_state.detach()
         self.steps += 1
+        if fused:
+            return attention_kernels.readout(
+                self._product, current_product, self.operator(left_state, self._right),
+                self.operator(self._left, right_state), old_steps).to(left.dtype)
         return (
             (self.operator(left_state, self._right)
              + self.operator(self._left, right_state)

@@ -28,6 +28,8 @@ def main():
         for prompt, readouts in results.items():
             steps = [{"timestep": t, **result} for t, result in enumerate(readouts, 1)]
             save_metrics(outputs[prompt], {"model": "SNN", "snn": args.snn, "coding": args.coding,
+                                          "weight_precision": visual.metadata.get("weight_precision", "fp32"),
+                                          "state_precision": visual.metadata.get("state_precision", "fp32"),
                                           "timesteps": args.T, "per_timestep": steps,
                                           "final": steps[-1]}, logs[prompt])
 

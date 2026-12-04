@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from dataloader import DATASETS, build_calibration_loader
 from detectors import DETECTORS, get_detector
+from detectors.owlvit_visual import resolve_ann_precision
 from to_snn import convert_visual, load_conversion_params
 from to_snn.prototype import SNNArtifact
 
@@ -47,9 +48,18 @@ def main():
     p.add_argument("--batch-size", type=int, default=1)
     p.add_argument("--workers", type=int, default=0)
     p.add_argument("--device", default="cpu")
+    p.add_argument("--precision", choices=("auto", "fp16", "fp32"), default="auto",
+                   help="Source ANN precision. FP16 uses Flash calibration, FP16 stored "
+                        "weights and FP32 SNN state. Auto selects it on supported CUDA devices.")
     args = p.parse_args()
+    try:
+        precision = resolve_ann_precision(args.precision, args.device)
+    except ValueError as error:
+        p.error(str(error))
     params = load_conversion_params(args.params, args.meth)
     model = get_detector(args.detector, device=args.device).eval()
+    if precision == "fp16":
+        model.enable_fp16_flash_attention()
     loader = build_calibration_loader(args.calibration_dir, model.preprocess,
                                       batch_size=args.batch_size, num_workers=args.workers)
     artifact, info = convert_visual(model, args.meth, params, loader)

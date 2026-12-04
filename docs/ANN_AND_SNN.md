@@ -16,7 +16,9 @@ python -m pip install -r requirements-ovd.txt
 
 `--detector` 沿用 `owlvit-base-patch16`（默认）和 `owlvit-large-patch14`，分别加载 Google 的 OWLv2 B/16 和 L/14 ensemble 权重。原 B/32 选项缺少对应的官方 v2 权重，已移除。图像在右侧或底部补灰成正方形后缩放至 960 × 960 或 1008 × 1008。切换到 v2 后，已有 v1 视觉 SNN 产物需用相应数据集重新校准。
 
-ANN 评测的 `--precision auto` 在支持 Flash Attention 的 CUDA 设备上，将模型浮点权重和视觉输入转为 FP16，并用 Flash Attention 计算视觉自注意力。CPU 和缺少该内核的设备使用 FP32。`--precision fp32` 可在同一设备复现显式注意力基线，`--precision fp16` 要求使用 FP16 Flash Attention。ANN 的 `metrics.json` 记录本次实际使用的 `precision` 和 `attention`。ECMT 校准和 SNN 评测继续使用显式的 FP32 视觉运算。
+`eval_ann.py` 和 `get_snn.py` 默认使用 `--precision auto`。支持 Flash Attention 的 CUDA 设备用 FP16 ANN 做评测或校准，其他设备使用 FP32。`--precision fp16` 显式要求 FP16 Flash Attention，`--precision fp32` 选择 FP32 基线。
+
+由 FP16 ANN 转换的 SNN 将视觉权重以 FP16 保存和加载，输入像素舍入至 FP16。卷积、线性投影和归一化在使用时将权重升为 FP32。ECMT 通过显式 QK/AV、原生 softmax 和 FP32 阈值判定推进时间，CUDA 上按 `fused` 配置融合状态更新。评测按层执行全部时间步并释放该层状态，读出在 FP32 累计，然后送入配套的检测头。旧的 FP32 产物继续按原方式加载。A100 上的 ViT-B/16、T=64 可用 `--batch-size 2`。
 
 ## 运行
 
