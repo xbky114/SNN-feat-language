@@ -26,20 +26,18 @@ for dataset in fsod inatloc; do
     python get_snn.py --dataset "$dataset" --calibration-dir "data/calibration/$dataset" \
         --detector "$detector" --params to_snn/conversion_param_templates/ECMT.yaml \
         --output "weights/${dataset}_${detector}_ecmt.pt" --device cuda
-    for prompt in basic shine children; do
-        python eval_ann.py --dataset "$dataset" --data "data/$dataset" \
-            --detector "$detector" --prompt "$prompt" \
-            --output-dir "results/$dataset/$detector/ann/$prompt" --device cuda
-        python eval_snn.py --dataset "$dataset" --data "data/$dataset" \
-            --detector "$detector" --snn "weights/${dataset}_${detector}_ecmt.pt" --T 8 --coding rate_coding --prompt "$prompt" \
-            --output-dir "results/$dataset/$detector/ecmt/$prompt" --device cuda
-    done
+    python eval_ann.py --dataset "$dataset" --data "data/$dataset" \
+        --detector "$detector" --prompts basic shine children \
+        --output-dir "results/$dataset/$detector/ann" --device cuda
+    python eval_snn.py --dataset "$dataset" --data "data/$dataset" \
+        --detector "$detector" --snn "weights/${dataset}_${detector}_ecmt.pt" --T 8 --coding rate_coding \
+        --prompts basic shine children --output-dir "results/$dataset/$detector/ecmt" --device cuda
 done
 ```
 
 转换会写出视觉产物和同名 JSON 校准报告。SNN 评测按型号加载配套的 ANN 检测头与文本权重。转换时将 ANN 各张量的名称、形状、数据类型和内容，以及模型配置、词表、BPE 合并规则和文本上下文长度纳入 SHA-256 摘要。加载时会校验该摘要，允许使用内容相同的副本。缺少摘要的早期产物需重新转换。每个实验目录中的 `metrics.json` 记录[指标](METRICS.md)，SNN 的 `per_timestep` 按 1 到 T 排列，`final` 对应最后一步。
 
-ANN 和 SNN 评测分别在各自的输出目录写入 `evaluation.log`。日志包含运行参数、首批及每隔 `--print-interval` 个批次（默认 20）的累计样本数和检测框匹配统计，以及最终指标。SNN 的进度取第 T 步，完整的逐步结果在 `metrics.json`。
+ANN 和 SNN 默认执行全部三种策略，也可以用 `--prompts basic shine` 选取子集。多个策略共用每批图像、每个时间步的视觉特征，各自输出 `<output-dir>/<prompt>/metrics.json` 和 `evaluation.log`。只选一种策略时，两个文件直接写在 `<output-dir>` 下。日志包含运行参数、首批及每隔 `--print-interval` 个批次（默认 20）的累计样本数和检测框匹配统计，以及最终指标。SNN 的进度取第 T 步，完整的逐步结果在 `metrics.json`。
 
 ## 视觉 backbone 的 FLOPs 和 SOP
 

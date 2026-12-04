@@ -1,6 +1,7 @@
 """Evaluate an ANN detector on the SHiNe hierarchy."""
 
 import argparse
+from contextlib import ExitStack, contextmanager
 import json
 from pathlib import Path
 
@@ -13,32 +14,46 @@ from evaluation_log import evaluation_log
 from prompt import PROMPT_STRATEGIES, encode_prompts
 
 
-@torch.inference_mode()
 def evaluate(model, loader, device, strategy, timesteps=1, print_interval=20, log=None, *, nms_iou=None):
-    """Run the same patch heads and evaluator for every ANN or SNN readout."""
+    """Evaluate a single prompt strategy and return its time-ordered readouts."""
+    logs = {strategy: log} if log is not None else {}
+    results = evaluate_prompts(model, loader, device, [strategy], timesteps, print_interval,
+                               logs, nms_iou=nms_iou)
+    return results[strategy]
+
+
+@torch.inference_mode()
+def evaluate_prompts(model, loader, device, prompts, timesteps=1, print_interval=20, logs=None, *, nms_iou=None):
+    """Score each visual readout against every prompt's text embeddings."""
     if min(timesteps, print_interval) < 1:
         raise ValueError("timesteps and print_interval must be positive")
     categories = loader.dataset.categories
-    text = encode_prompts(model, loader.dataset, strategy)
     levels = list(categories)
     query_counts = [len(categories[level]) for level in levels]
-    queries = torch.cat([text[level] for level in levels]).to(device)
-    metrics = [DetectionMetrics(categories, nms_iou=nms_iou) for _ in range(timesteps)]
+    queries_by_prompt = {}
+    metrics = {}
+    for prompt in dict.fromkeys(prompts):
+        text = encode_prompts(model, loader.dataset, prompt)
+        queries_by_prompt[prompt] = (text, torch.cat([text[level] for level in levels]).to(device))
+        metrics[prompt] = [DetectionMetrics(categories, nms_iou=nms_iou) for _ in range(timesteps)]
+    logs = logs or {}
     samples = 0
     for batch_no, batch in enumerate(loader, 1):
         images = batch["image"].to(device)
         for step, features in enumerate(model.visual_steps(images, timesteps)):
-            boxes, regions, logits = model.predict(features, queries)
-            by_level = dict(zip(levels, logits.split(query_counts, dim=-1)))
-            metrics[step].update(batch["targets"], boxes, regions, by_level, text)
+            for prompt, (text, queries) in queries_by_prompt.items():
+                boxes, regions, logits = model.predict(features, queries)
+                by_level = dict(zip(levels, logits.split(query_counts, dim=-1)))
+                metrics[prompt][step].update(batch["targets"], boxes, regions, by_level, text)
         samples += images.shape[0]
-        if log is not None and (batch_no == 1 or batch_no % print_interval == 0):
-            stats = json.dumps(metrics[-1].path_summary(), allow_nan=False)
-            print(f"batch={batch_no} samples={samples} timestep={timesteps} {stats}",
-                  file=log, flush=True)
-    if log is not None:
+        if batch_no == 1 or batch_no % print_interval == 0:
+            for prompt, log in logs.items():
+                stats = json.dumps(metrics[prompt][-1].path_summary(), allow_nan=False)
+                print(f"batch={batch_no} samples={samples} timestep={timesteps} {stats}",
+                      file=log, flush=True)
+    for log in logs.values():
         print(f"computing mAP50 samples={samples} timesteps={timesteps}", file=log, flush=True)
-    return [metric.compute() for metric in metrics]
+    return {prompt: [metric.compute() for metric in steps] for prompt, steps in metrics.items()}
 
 
 def positive_interval(value):
@@ -55,12 +70,17 @@ def iou_threshold(value):
     return iou
 
 
-def evaluation_parser(description):
-    parser = argparse.ArgumentParser(description=description)
+def evaluation_parser(description, *, single_prompt_alias=True):
+    parser = argparse.ArgumentParser(description=description, allow_abbrev=False)
     parser.add_argument("--dataset", choices=DATASETS, required=True)
     parser.add_argument("--data", required=True, help="Root of the released SHiNe dataset")
     parser.add_argument("--detector", choices=DETECTORS, default="owlvit-base-patch16")
-    parser.add_argument("--prompt", choices=PROMPT_STRATEGIES, default="basic")
+    prompts = parser.add_mutually_exclusive_group()
+    prompts.add_argument("--prompts", nargs="+", choices=PROMPT_STRATEGIES, default=list(PROMPT_STRATEGIES),
+                         help="Prompt strategies to evaluate together (default: all three)")
+    if single_prompt_alias:
+        prompts.add_argument("--prompt", dest="prompts", nargs=1, choices=PROMPT_STRATEGIES,
+                             help="Evaluate a single prompt strategy")
     nms = parser.add_mutually_exclusive_group()
     nms.add_argument("--nms-iou", type=iou_threshold,
                      help="Enable per-class NMS at this IoU before global Top-300")
@@ -82,6 +102,22 @@ def load_experiment(args):
     return detector, loader
 
 
+@contextmanager
+def prompt_outputs(args):
+    """Open an experiment log and select the metrics directory for each prompt."""
+    prompts = list(dict.fromkeys(args.prompts))
+    outputs, logs = {}, {}
+    with ExitStack() as stack:
+        for prompt in prompts:
+            output = argparse.Namespace(**vars(args))
+            output.prompt = prompt
+            if len(prompts) > 1:
+                output.output_dir = args.output_dir / prompt
+            outputs[prompt] = output
+            logs[prompt] = stack.enter_context(evaluation_log(output.output_dir, "evaluation.log", output))
+        yield outputs, logs
+
+
 def save_metrics(args, result, log=None):
     _, checkpoint, revision = DETECTORS[args.detector]
     summary = {"dataset": args.dataset, "detector": args.detector,
@@ -99,11 +135,12 @@ def save_metrics(args, result, log=None):
 
 def main():
     args = evaluation_parser(__doc__).parse_args()
-    with evaluation_log(args.output_dir, "evaluation.log", args) as log:
+    with prompt_outputs(args) as (outputs, logs):
         model, loader = load_experiment(args)
-        result, = evaluate(model, loader, args.device, args.prompt,
-                           print_interval=args.print_interval, log=log, nms_iou=args.nms_iou)
-        save_metrics(args, {"model": "ANN", **result}, log)
+        results = evaluate_prompts(model, loader, args.device, args.prompts,
+                                   print_interval=args.print_interval, logs=logs, nms_iou=args.nms_iou)
+        for prompt, (result,) in results.items():
+            save_metrics(outputs[prompt], {"model": "ANN", **result}, logs[prompt])
 
 
 if __name__ == "__main__":

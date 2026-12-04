@@ -1,6 +1,6 @@
 # OVD 提示词
 
-`eval_ann.py` 和 `eval_snn.py` 通过 `--prompt` 选择策略，默认 `basic`。以 FSOD 的 fruit 为例：
+`eval_ann.py` 和 `eval_snn.py` 通过 `--prompts` 选择一项或多项策略，默认执行全部三项。ANN 也支持用 `--prompt basic` 选择单项。下表以 FSOD 的 fruit 为例。
 
 | 参数 | 一条示例提示词 | 类别向量 |
 |---|---|---|
