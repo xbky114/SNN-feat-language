@@ -43,6 +43,8 @@ done
 
 ANN 和 SNN 默认执行全部三种策略，也可以用 `--prompts basic shine` 选取子集。多个策略共用每批图像、每个时间步的视觉特征，各自输出 `<output-dir>/<prompt>/metrics.json` 和 `evaluation.log`。只选一种策略时，两个文件直接写在 `<output-dir>` 下。日志包含运行参数、首批及每隔 `--print-interval` 个批次（默认 20）的累计样本数和检测框匹配统计，以及最终指标。SNN 的进度取第 T 步，完整的逐步结果在 `metrics.json`。
 
+单机多卡 SNN 评测使用 `--devices 0 2` 指定可见 CUDA 设备编号。`--batch-size` 和 `--workers` 均按每张卡设置。各卡轮流领取完整批次，每张图执行全部 T 步，各自的进度写入对应 prompt 目录下的 `evaluation.gpu<ID>.log`。主进程在输出目录内临时存储逐图匹配记录，合并后统一计算全数据集的逐步指标。设置了 `CUDA_VISIBLE_DEVICES=0,2` 时，对应的参数为 `--devices 0 1`。
+
 ## 视觉 backbone 的 FLOPs 和 SOP
 
 从输入的 patch 投影算到 `DenseVision` 返回全部视觉 token。ANN 的 FLOPs 栏直接填单张图的标量乘加次数。SNN 每步把首层 patch 投影记为稠密 FLOPs；之后的固定权重投影按非零输入触发的连接数记 SOP，attention 矩阵乘法按两侧都非零的标量乘积数记 SOP。ECMT 时间补偿纳入计算，同一次补偿中可复用的相同乘积只记一次。归一化、激活、残差加法和神经元状态更新均跳过。检测头、文本查询和评测指标在统计范围之外。

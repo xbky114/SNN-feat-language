@@ -83,7 +83,7 @@ def iou_threshold(value):
     return iou
 
 
-def evaluation_parser(description, *, single_prompt_alias=True):
+def evaluation_parser(description, *, single_prompt_alias=True, multi_gpu=False):
     parser = argparse.ArgumentParser(description=description, allow_abbrev=False)
     parser.add_argument("--dataset", choices=DATASETS, required=True)
     parser.add_argument("--data", required=True, help="Root of the released SHiNe dataset")
@@ -104,19 +104,26 @@ def evaluation_parser(description, *, single_prompt_alias=True):
     parser.add_argument("--workers", type=int, default=0)
     parser.add_argument("--print-interval", type=positive_interval, default=20,
                         help="Log progress every N batches (default: 20)")
-    parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    device = parser.add_mutually_exclusive_group()
+    default_device = "cuda" if torch.cuda.is_available() else "cpu"
+    device.add_argument("--device", default=None if multi_gpu else default_device)
+    if multi_gpu:
+        device.add_argument("--devices", nargs="+", type=int, metavar="ID",
+                            help="Visible CUDA device indices, e.g. --devices 0 2. "
+                                 "--batch-size and --workers apply to each GPU.")
     return parser
 
 
-def load_experiment(args):
+def load_experiment(args, *, rank=0, world_size=1):
     detector = get_detector(args.detector, device=args.device).eval()
     loader = build_dataloader(args.dataset, args.data, detector.preprocess,
-                              batch_size=args.batch_size, num_workers=args.workers)
+                              batch_size=args.batch_size, num_workers=args.workers,
+                              rank=rank, world_size=world_size)
     return detector, loader
 
 
 @contextmanager
-def prompt_outputs(args):
+def prompt_outputs(args, *, log_filename="evaluation.log"):
     """Open an experiment log and select the metrics directory for each prompt."""
     prompts = list(dict.fromkeys(args.prompts))
     outputs, logs = {}, {}
@@ -127,7 +134,7 @@ def prompt_outputs(args):
             if len(prompts) > 1:
                 output.output_dir = args.output_dir / prompt
             outputs[prompt] = output
-            logs[prompt] = stack.enter_context(evaluation_log(output.output_dir, "evaluation.log", output))
+            logs[prompt] = stack.enter_context(evaluation_log(output.output_dir, log_filename, output))
         yield outputs, logs
 
 
