@@ -24,8 +24,9 @@ def evaluate(model, loader, device, strategy, timesteps=1, print_interval=20, lo
 
 
 @torch.inference_mode()
-def evaluate_prompts(model, loader, device, prompts, timesteps=1, print_interval=20, logs=None, *, nms_iou=None):
-    """Score each visual readout against every prompt's text embeddings."""
+def evaluate_prompts(model, loader, device, prompts, timesteps=1, print_interval=20, logs=None, *,
+                     nms_iou=None, shard_dir=None):
+    """Score each readout, optionally leaving per-image matches on disk for a global evaluation."""
     if min(timesteps, print_interval) < 1:
         raise ValueError("timesteps and print_interval must be positive")
     categories = loader.dataset.categories
@@ -36,7 +37,11 @@ def evaluate_prompts(model, loader, device, prompts, timesteps=1, print_interval
     for prompt in dict.fromkeys(prompts):
         text = encode_prompts(model, loader.dataset, prompt)
         queries_by_prompt[prompt] = (text, torch.cat([text[level] for level in levels]).to(device))
-        metrics[prompt] = [DetectionMetrics(categories, nms_iou=nms_iou) for _ in range(timesteps)]
+        metrics[prompt] = [
+            DetectionMetrics(categories, nms_iou=nms_iou,
+                             database=shard_dir / f"{prompt}-{step}.sqlite" if shard_dir else "")
+            for step in range(1, timesteps + 1)
+        ]
     logs = logs or {}
     samples = 0
     for batch_no, batch in enumerate(loader, 1):
@@ -52,6 +57,13 @@ def evaluate_prompts(model, loader, device, prompts, timesteps=1, print_interval
                 stats = json.dumps(metrics[prompt][-1].path_summary(), allow_nan=False)
                 print(f"batch={batch_no} samples={samples} timestep={timesteps} {stats}",
                       file=log, flush=True)
+    if shard_dir is not None:
+        for prompt, steps in metrics.items():
+            for metric in steps:
+                metric.finish_shard()
+            if prompt in logs:
+                print(f"shard complete samples={samples} timesteps={timesteps}", file=logs[prompt], flush=True)
+        return
     for log in logs.values():
         print(f"computing mAP50 samples={samples} timesteps={timesteps}", file=log, flush=True)
     return {prompt: [metric.compute() for metric in steps] for prompt, steps in metrics.items()}

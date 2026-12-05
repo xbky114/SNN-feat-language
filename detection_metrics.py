@@ -2,6 +2,7 @@
 
 from contextlib import redirect_stdout
 from io import StringIO
+import json
 import sqlite3
 
 import numpy as np
@@ -101,7 +102,7 @@ class DetectionMetrics:
     time steps can stream updates without retaining dense detector outputs.
     """
 
-    def __init__(self, categories, nms_iou=None):
+    def __init__(self, categories, nms_iou=None, *, database=""):
         if nms_iou is not None and not 0 <= nms_iou <= 1:
             raise ValueError("nms_iou must be between 0 and 1")
         self.nms_iou = nms_iou
@@ -113,7 +114,11 @@ class DetectionMetrics:
         self._selected = np.zeros(len(categories), dtype=int)
         self._valid_gt = 0
         self._depth_sum = 0.0
-        self._matches = sqlite3.connect("")
+        self._matches = sqlite3.connect(database)
+        if database:
+            # Workers own private, disposable shard files until they finish successfully.
+            self._matches.execute("PRAGMA synchronous = OFF")
+            self._matches.execute("PRAGMA journal_mode = MEMORY")
         # An untyped source_id preserves both FSOD integer IDs and iNatLoc
         # string IDs, including distinct numeric-looking strings.
         self._matches.execute("CREATE TABLE images (id INTEGER PRIMARY KEY, source_id UNIQUE)")
@@ -244,6 +249,43 @@ class DetectionMetrics:
             "valid_gt": self._valid_gt,
             "match_rate": matched / self._valid_gt if self._valid_gt else None,
         }
+
+    def finish_shard(self):
+        """Persist the remaining GT-path counters alongside the per-image COCO matches."""
+        with self._matches:
+            self._matches.execute("CREATE TABLE path_counts (valid_gt INTEGER, selected TEXT, depth_sum REAL)")
+            self._matches.execute("INSERT INTO path_counts VALUES (?, ?, ?)",
+                                  (self._valid_gt, json.dumps(self._selected.tolist()), self._depth_sum))
+        self._matches.close()
+
+    def _merge_shard(self, path):
+        db = self._matches
+        db.execute("ATTACH DATABASE ? AS shard", (str(path),))
+        try:
+            valid, selected, depth = db.execute("SELECT * FROM shard.path_counts").fetchone()
+            # Local integer IDs restart in each shard. Preserve the source IDs used to
+            # order tied detections and let their UNIQUE constraint reject overlap.
+            offset, = db.execute("SELECT COALESCE(MAX(id), 0) FROM main.images").fetchone()
+            with db:
+                db.execute("INSERT INTO main.images SELECT id + ?, source_id FROM shard.images", (offset,))
+                db.execute("INSERT INTO main.matches SELECT level, category, image + ?, "
+                           "scores, matched, ignored, gt_ignored FROM shard.matches", (offset,))
+            self._valid_gt += valid
+            self._selected += json.loads(selected)
+            self._depth_sum += depth
+        finally:
+            db.execute("DETACH DATABASE shard")
+
+    @classmethod
+    def compute_shards(cls, categories, paths):
+        """Reconstruct one readout and rank all detections globally before computing AP."""
+        metric = cls(categories)
+        try:
+            for path in paths:
+                metric._merge_shard(path)
+            return metric.compute()
+        finally:
+            metric._matches.close()
 
     def compute(self):
         ap = {}
