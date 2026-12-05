@@ -1,11 +1,12 @@
 """Load SHiNe's COCO detection splits and released category hierarchies."""
 from collections import defaultdict
+from itertools import islice
 import json
 from pathlib import Path
 
 from PIL import Image, ImageOps
 import torch
-from torch.utils.data import DataLoader, Dataset
+from torch.utils.data import BatchSampler, DataLoader, Dataset, RandomSampler, SequentialSampler
 
 
 # Image root and annotation path are relative to the unpacked dataset.
@@ -92,14 +93,37 @@ def _collate_detections(samples):
     return {"image": torch.stack(images), "targets": list(targets)}
 
 
+class _BatchShard(BatchSampler):
+    """Take every world_size-th batch, including the original final partial batch."""
+
+    def __init__(self, sampler, batch_size, rank, world_size):
+        super().__init__(sampler, batch_size, drop_last=False)
+        self.rank = rank
+        self.world_size = world_size
+
+    def __iter__(self):
+        return islice(super().__iter__(), self.rank, None, self.world_size)
+
+    def __len__(self):
+        return len(range(self.rank, super().__len__(), self.world_size))
+
+
 def build_dataloader(dataset, data, preprocess, batch_size=1, num_workers=4, *,
-                     hierarchy_file=None, shuffle=True, seed=0):
+                     hierarchy_file=None, shuffle=True, seed=0, rank=0, world_size=1):
     """Read a detection dataset using its SHiNe annotation file and image root."""
     if dataset not in DATASETS:
         raise ValueError(f"Unknown detection dataset {dataset!r}. Choose among {tuple(DATASETS)}.")
+    if not 0 <= rank < world_size:
+        raise ValueError("rank must be in [0, world_size)")
     instance = DetectionDataset(dataset, data, preprocess, hierarchy_file)
+    generator = torch.Generator().manual_seed(seed)
+    if world_size > 1:
+        sampler = RandomSampler(instance, generator=generator) if shuffle else SequentialSampler(instance)
+        batches = _BatchShard(sampler, batch_size, rank, world_size)
+        return DataLoader(instance, batch_sampler=batches, num_workers=num_workers,
+                          generator=generator, collate_fn=_collate_detections)
     return DataLoader(instance, batch_size=batch_size, num_workers=num_workers,
-                      shuffle=shuffle, generator=torch.Generator().manual_seed(seed),
+                      shuffle=shuffle, generator=generator,
                       collate_fn=_collate_detections)
 
 
