@@ -71,9 +71,14 @@ def main():
     parser.add_argument("--snn", required=True, help="Visual artifact produced by get_snn")
     parser.add_argument("--T", type=int, required=True, help="Number of SNN readouts")
     parser.add_argument("--coding", choices=CODINGS, default="rate_coding")
+    parser.add_argument("--max-samples", type=int, default=None,
+                        help="Global sample count rounded up to the next batch boundary "
+                             "before splitting across GPUs (default: full dataset)")
     args = parser.parse_args()
     if args.T < 1:
         parser.error("--T must be positive")
+    if args.max_samples is not None and args.max_samples < 1:
+        parser.error("--max-samples must be positive")
     if args.device is None:
         args.device = "cuda" if torch.cuda.is_available() else "cpu"
     if args.devices:

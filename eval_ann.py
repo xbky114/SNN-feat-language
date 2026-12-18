@@ -127,7 +127,7 @@ def load_experiment(args, *, rank=0, world_size=1):
     detector = get_detector(args.detector, device=args.device).eval()
     loader = build_dataloader(args.dataset, args.data, detector.preprocess,
                               batch_size=args.batch_size, num_workers=args.workers,
-                              rank=rank, world_size=world_size)
+                              rank=rank, world_size=world_size, max_samples=getattr(args, "max_samples", None))
     return detector, loader
 
 

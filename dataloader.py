@@ -94,22 +94,26 @@ def _collate_detections(samples):
 
 
 class _BatchShard(BatchSampler):
-    """Take every world_size-th batch, including the original final partial batch."""
+    """Limit the global batch sequence before distributing it round-robin."""
 
-    def __init__(self, sampler, batch_size, rank, world_size):
+    def __init__(self, sampler, batch_size, rank, world_size, max_samples=None):
         super().__init__(sampler, batch_size, drop_last=False)
         self.rank = rank
         self.world_size = world_size
+        self.total_batches = super().__len__()
+        if max_samples is not None:
+            requested = (max_samples + batch_size - 1) // batch_size
+            self.total_batches = min(self.total_batches, requested)
 
     def __iter__(self):
-        return islice(super().__iter__(), self.rank, None, self.world_size)
+        return islice(super().__iter__(), self.rank, self.total_batches, self.world_size)
 
     def __len__(self):
-        return len(range(self.rank, super().__len__(), self.world_size))
+        return len(range(self.rank, self.total_batches, self.world_size))
 
 
 def build_dataloader(dataset, data, preprocess, batch_size=1, num_workers=4, *,
-                     hierarchy_file=None, shuffle=True, seed=0, rank=0, world_size=1):
+                     hierarchy_file=None, shuffle=True, seed=0, rank=0, world_size=1, max_samples=None):
     """Read a detection dataset using its SHiNe annotation file and image root."""
     if dataset not in DATASETS:
         raise ValueError(f"Unknown detection dataset {dataset!r}. Choose among {tuple(DATASETS)}.")
@@ -117,9 +121,9 @@ def build_dataloader(dataset, data, preprocess, batch_size=1, num_workers=4, *,
         raise ValueError("rank must be in [0, world_size)")
     instance = DetectionDataset(dataset, data, preprocess, hierarchy_file)
     generator = torch.Generator().manual_seed(seed)
-    if world_size > 1:
+    if world_size > 1 or max_samples is not None:
         sampler = RandomSampler(instance, generator=generator) if shuffle else SequentialSampler(instance)
-        batches = _BatchShard(sampler, batch_size, rank, world_size)
+        batches = _BatchShard(sampler, batch_size, rank, world_size, max_samples)
         return DataLoader(instance, batch_sampler=batches, num_workers=num_workers,
                           generator=generator, collate_fn=_collate_detections)
     return DataLoader(instance, batch_size=batch_size, num_workers=num_workers,
