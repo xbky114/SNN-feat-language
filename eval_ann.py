@@ -1,4 +1,7 @@
-"""Evaluate an ANN detector on the SHiNe hierarchy."""
+"""Evaluate an ANN detector on the SHiNe hierarchy.
+
+Report per-level mAP50 and GT-box Acc, class-agnostic ABO and R50, and semantic metrics.
+"""
 
 import argparse
 from contextlib import ExitStack, contextmanager
@@ -8,7 +11,7 @@ from pathlib import Path
 import torch
 
 from dataloader import DATASETS, build_dataloader
-from detection_metrics import DetectionMetrics
+from detection_metrics import DetectionMetrics, ImageGroundTruth
 from detectors import DETECTORS, get_detector
 from detectors.owlvit_visual import resolve_ann_precision
 from evaluation_log import evaluation_log
@@ -26,7 +29,7 @@ def evaluate(model, loader, device, strategy, timesteps=1, print_interval=20, lo
 @torch.inference_mode()
 def evaluate_prompts(model, loader, device, prompts, timesteps=1, print_interval=20, logs=None, *,
                      nms_iou=None, shard_dir=None):
-    """Score each readout, optionally leaving per-image matches on disk for a global evaluation."""
+    """Score ANN or SNN readouts, optionally saving matches and GT totals for global evaluation."""
     if min(timesteps, print_interval) < 1:
         raise ValueError("timesteps and print_interval must be positive")
     categories = loader.dataset.categories
@@ -46,11 +49,17 @@ def evaluate_prompts(model, loader, device, prompts, timesteps=1, print_interval
     samples = 0
     for batch_no, batch in enumerate(loader, 1):
         images = batch["image"].to(device)
+        ground_truth = None
         for step, features in enumerate(model.visual_steps(images, timesteps)):
             for prompt, (text, queries) in queries_by_prompt.items():
                 boxes, regions, logits = model.predict(features, queries)
+                # The patch grid is fixed even when the predicted boxes move between readouts.
+                if ground_truth is None:
+                    ground_truth = [ImageGroundTruth(target, boxes.shape[1], boxes.device)
+                                    for target in batch["targets"]]
                 by_level = dict(zip(levels, logits.split(query_counts, dim=-1)))
-                metrics[prompt][step].update(batch["targets"], boxes, regions, by_level, text)
+                metrics[prompt][step].update(batch["targets"], boxes, regions, by_level, text,
+                                             ground_truth=ground_truth)
         samples += images.shape[0]
         if batch_no == 1 or batch_no % print_interval == 0:
             for prompt, log in logs.items():

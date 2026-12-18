@@ -1,4 +1,7 @@
-"""Evaluate a dataset-calibrated ECMT backbone with the ANN detector heads."""
+"""Evaluate a dataset-calibrated ECMT backbone with the ANN detector heads.
+
+Report per-level mAP50 and GT-box Acc, class-agnostic ABO and R50, and semantic metrics at each timestep.
+"""
 
 import json
 from pathlib import Path
@@ -53,7 +56,7 @@ def _evaluate_multi_gpu(args, logs):
         run = json.loads((scratch / "0" / "run.json").read_text())
         results = {}
         for prompt, log in logs.items():
-            print(f"computing global mAP50 timesteps={args.T}", file=log, flush=True)
+            print(f"merging GT statistics and computing global mAP50 timesteps={args.T}", file=log, flush=True)
             results[prompt] = []
             for step in range(1, args.T + 1):
                 paths = [scratch / str(rank) / f"{prompt}-{step}.sqlite" for rank in range(len(args.devices))]
