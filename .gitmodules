@@ -3,7 +3,7 @@
 	url = https://github.com/h-z-h-cell/Transformer-to-SNN-ECMT.git
 [submodule "shine"]
 	path = shine
-	url = https://github.com/naver/shine.git
+	url = https://github.com/xbky114/shine.git
 [submodule "scenic"]
 	path = scenic
 	url = https://github.com/google-research/scenic.git
