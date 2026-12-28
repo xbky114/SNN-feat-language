@@ -23,8 +23,13 @@ def _addmm_macs(bias, left, right, *args, out_shape, **kwargs):
 
 @torch.inference_mode(False)
 @torch.no_grad()
-def count_ann_flops(visual: nn.Module, example_image: torch.Tensor) -> int:
-    """Count dense scalar MACs for one image passed to an eval-mode visual tower."""
+def count_ann_flops(visual: nn.Module, example_image: torch.Tensor, *,
+                    block_totals: dict[nn.Module, int] | None = None) -> int:
+    """Count dense scalar MACs for one image passed to an eval-mode visual tower.
+
+    Optionally key block_totals by the desired blocks. Each value is updated
+    with the cumulative count at the end of that block, before later layers.
+    """
     if visual.training or example_image.ndim != 4 or example_image.shape[0] != 1:
         raise ValueError("expected an eval-mode visual tower and one NCHW image")
     aten = torch.ops.aten
@@ -33,7 +38,13 @@ def count_ann_flops(visual: nn.Module, example_image: torch.Tensor) -> int:
         aten.mm: _matrix_macs, aten.bmm: _matrix_macs,
         aten.addmm: _addmm_macs, aten.baddbmm: _addmm_macs,
     }
-    with FlopCounterMode(display=False, custom_mapping=handlers) as counter:
+    with FlopCounterMode(display=False, custom_mapping=handlers) as counter, ExitStack() as hooks:
+        if block_totals:
+            def save_total(module, inputs, output):
+                block_totals[module] = counter.get_total_flops()
+
+            for block in block_totals:
+                hooks.enter_context(block.register_forward_hook(save_total))
         visual(example_image)
     counts = counter.get_flop_counts().get("Global", {})
     if counts.keys() - handlers.keys():
