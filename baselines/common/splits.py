@@ -81,7 +81,7 @@ def _make_split(args, image_size, val):
     return _subset(train, chosen), manifest
 
 
-def _validate(manifest, dataset):
+def validate_manifest(manifest, dataset):
     if (not isinstance(manifest, dict) or manifest.get("dataset") != dataset
             or manifest.get("fit_split") not in ("train", "val")):
         raise ValueError(f"Invalid split manifest for {dataset}")
@@ -102,7 +102,7 @@ def _read_manifest(args, manifest=None):
             raise ValueError("Provided manifest differs from the Ridge checkpoint")
         manifest = saved
     if args.manifest is not None or manifest is not None:
-        _validate(manifest, args.dataset)
+        validate_manifest(manifest, args.dataset)
     return manifest
 
 
@@ -122,7 +122,7 @@ def fit_loader(args, image_size):
     manifest = _read_manifest(args)
     if manifest is None:
         loader, manifest = _make_split(args, image_size, val)
-        _validate(manifest, args.dataset)
+        validate_manifest(manifest, args.dataset)
     else:
         _indices(val, manifest["eval_ids"])
         train = val if manifest["fit_split"] == "val" else _loader(args, image_size, "train")
