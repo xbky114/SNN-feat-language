@@ -6,7 +6,8 @@ from pathlib import Path
 import torch
 
 from CLIPs import get_clip
-from dataloader import DATASETS, build_dataloader
+from baselines.common.splits import evaluation_loader
+from dataloader import DATASETS
 from prompt import build_vanilla_prompt, encode_enriched_prompts
 
 
@@ -62,9 +63,10 @@ def main():
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--enriched-prompt", action="store_true")
+    parser.add_argument("--manifest", type=Path, help="Evaluate on a saved Ridge split")
     args = parser.parse_args()
     model = get_clip(args.clip, device=args.device).eval()
-    loader = build_dataloader(args.dataset, args.data, batch_size=args.batch_size, image_size=model.input_resolution, num_workers=args.workers)
+    loader, _ = evaluation_loader(args, model.input_resolution, shuffle=True)
     summary = evaluate(model, loader, args.device, enriched_prompt=args.enriched_prompt)
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
