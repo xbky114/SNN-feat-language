@@ -1,6 +1,6 @@
 # 03 视觉权重量化与评测
 
-Status: ready-for-agent
+Status: resolved
 
 按[实验规格](../../BASELINES_SPEC.md)第 2、5–7 节实现量化器与评测入口。按预先约定的 [01 公共评测](01-evaluation.md)和 [02 完整模型计数](02-exits.md)接口并行开发。
 
@@ -9,3 +9,7 @@ Status: ready-for-agent
 - 两种主干均支持默认与指定的位宽列表，单列 `original`。各点独立从原始权重伪量化，改变顺序不影响结果，恢复后复现 ANN。
 - 覆盖 RN50 attention pooling 和 ViT 独立投影，配置明确记录各类参数的处理方式，保持激活、文本权重与缩放因子不变。
 - 逐位宽使用同一评测清单，结果含三类指标与相同的完整 ANN 单图 FLOPS。
+
+## Comments
+
+`1876b2a` 实现可恢复的视觉权重伪量化与逐位宽评测，`efc8b35` 修正公共打分精度。两种主干均通过位宽重排、原始权重恢复和 FLOPS 一致性检查，覆盖 RN50 的 attention pooling 和 ViT 的独立投影。
