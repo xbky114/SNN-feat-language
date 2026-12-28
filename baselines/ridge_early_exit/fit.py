@@ -14,9 +14,9 @@ def main(argv=None):
     parser.add_argument("--output", type=Path, required=True,
                         help="Save fitted heads here and the split alongside as *.split.json")
     parser.add_argument("--samples", type=int, default=8192,
-                        help="Maximum images in a new split (default: %(default)s)")
+                        help="Maximum training images to sample (default: %(default)s)")
     parser.add_argument("--seed", type=int, default=42,
-                        help="Seed for a new split (default: %(default)s)")
+                        help="Seed for training-set sampling (default: %(default)s)")
     parser.add_argument("--ridge-lambda", type=float, default=1.0,
                         help="Positive finite weight penalty (default: %(default)s)")
     args = parser.parse_args(argv)

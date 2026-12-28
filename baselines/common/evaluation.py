@@ -23,11 +23,10 @@ def make_parser(description, *, fit=False, vit_only=False):
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--workers", type=int, default=4)
-    parser.add_argument("--manifest", type=Path, help="Reuse a saved Ridge split JSON")
-    if fit:
-        parser.add_argument("--holdout-fraction", type=float,
-                            help="Reserve this fraction of val for evaluation and fit on the rest")
-    else:
+    parser.add_argument("--manifest", type=Path,
+                        help="Reuse sampled training images from a Ridge manifest" if fit else
+                             "Verify the full evaluation set against a Ridge manifest")
+    if not fit:
         parser.add_argument("--output-dir", type=Path, required=True)
         parser.add_argument("--enriched-prompt", action="store_true")
     return parser

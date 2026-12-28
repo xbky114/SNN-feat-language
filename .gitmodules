@@ -13,3 +13,6 @@
 [submodule "SpikeCLIP"]
 	path = SpikeCLIP
 	url = https://github.com/xbky114/SpikeCLIP.git
+[submodule "baselines/CascadedNets"]
+	path = baselines/CascadedNets
+	url = https://github.com/michael-iuzzolino/CascadedNets.git

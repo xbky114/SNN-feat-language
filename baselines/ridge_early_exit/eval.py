@@ -1,4 +1,4 @@
-"""Evaluate all fitted Ridge heads on their held-out CLIP images."""
+"""Evaluate all fitted Ridge heads on the full validation or test set."""
 
 from pathlib import Path
 
