@@ -5,26 +5,33 @@ from itertools import chain
 import torch
 
 from CLIPs import CLIPAdapter
-from CLIPs.openai_rn50 import OpenAIRN50Adapter
+
+
+def supported_backends(*, vit_only=False):
+    vit = ("openai_vit_L_14",)
+    return vit if vit_only else ("openai_rn50", *vit)
 
 
 class BlockFeatureExtractor:
     """Collect one vector per image and block, optionally with the ANN target."""
 
-    def __init__(self, clip: CLIPAdapter):
+    def __init__(self, clip: CLIPAdapter, *, vit_only=False):
+        choices = supported_backends(vit_only=vit_only)
+        if getattr(clip, "backend_name", None) not in choices:
+            raise ValueError(f"Expected {' or '.join(choices)}")
         self.clip = clip
         visual = clip.model.visual
         self.output_dim = visual.output_dim
-        self.is_vit = getattr(clip, "backend_name", None) == "openai_vit_L_14"
+        self.is_vit = clip.pool is None
         if self.is_vit:
             self.blocks = dict(enumerate(visual.transformer.resblocks, 1))
             self.dimensions = dict.fromkeys(self.blocks, visual.proj.shape[0])
-        elif isinstance(clip, OpenAIRN50Adapter):
+            self.head_flops = visual.proj.numel()
+        else:
             blocks = chain(visual.layer1, visual.layer2, visual.layer3, visual.layer4)
             self.blocks = dict(enumerate(blocks, 1))
             self.dimensions = {i: b.conv3.out_channels for i, b in self.blocks.items()}
-        else:
-            raise ValueError("expected openai_vit_L_14 or openai_rn50")
+            self.head_flops = 0  # ANN cost excludes separate attention pooling.
 
     @torch.no_grad()
     def __call__(self, images: torch.Tensor, *, return_target: bool = False):

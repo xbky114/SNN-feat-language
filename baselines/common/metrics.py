@@ -24,6 +24,7 @@ class SemanticMetrics:
                 tokens = clip.tokenize(prompts)
                 text = torch.cat([clip.encode_text(chunk.to(device)) for chunk in tokens.split(256)])
                 self.text[level] = normalize(text, dim=-1)
+        self.score_dtype = next(iter(self.text.values())).dtype
         self.samples = {}
         self.totals = {}
 
@@ -32,10 +33,10 @@ class SemanticMetrics:
         targets = {level: torch.tensor([ids[name] for name in batch[level]], device=self.device)
                    for level, ids in self.index.items()}
         for point, features in predictions.items():
-            scaled = self.scale * normalize(features, dim=-1)
+            scaled = self.scale * normalize(features.to(dtype=self.score_dtype), dim=-1)
             correct, scores = [], []
             for level, target in targets.items():
-                logits = scaled @ self.text[level].to(dtype=scaled.dtype).T
+                logits = scaled @ self.text[level].T
                 correct.append((logits.argmax(dim=1) == target).sum())
                 scores.append(logits.gather(1, target[:, None]))
             path = torch.cat(scores, dim=1)

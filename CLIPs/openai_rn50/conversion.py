@@ -19,6 +19,8 @@ class CNNBackbone(nn.Module):
 
 class OpenAIRN50Adapter(CLIPAdapter):
     to_be_converted='visual'
+    backend_name = "openai_rn50"
+
     def __init__(self, model, visual, pool, preprocessing=None):
         super().__init__(); self._model=model; self._visual=visual; self._pool=pool; self._preprocessing=preprocessing
     @property

@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from baselines.common.evaluation import load_clip, make_parser
+from baselines.common.evaluation import load_clip, make_parser, staged_outputs
 from baselines.common.features import BlockFeatureExtractor
 from baselines.common.splits import fit_loader
 from .model import RidgeEarlyExit
@@ -28,16 +28,18 @@ def main(argv=None):
         parser.error(str(exc))
 
     clip = load_clip(args)
-    loader, manifest = fit_loader(args, clip.input_resolution)
-    extractor = BlockFeatureExtractor(clip)
-    solver = RidgeSolver(extractor.dimensions, extractor.output_dim, args.ridge_lambda, args.device)
-    for batch in loader:
-        features, target = extractor(batch["image"].to(args.device), return_target=True)
-        solver.update(features, target)
-    if solver.count != len(manifest["fit_ids"]):
-        raise ValueError("Ridge sample count differs from the fit manifest")
-    model = RidgeEarlyExit(clip, solver.solve(), manifest=manifest, ridge_lambda=args.ridge_lambda)
-    model.save(args.output)
+    split = args.output.with_suffix(".split.json")
+    with staged_outputs(args.output, split) as (checkpoint, manifest_path):
+        loader, manifest = fit_loader(args, clip.input_resolution, manifest_path=manifest_path)
+        extractor = BlockFeatureExtractor(clip)
+        solver = RidgeSolver(extractor.dimensions, extractor.output_dim, args.ridge_lambda, args.device)
+        for batch in loader:
+            features, target = extractor(batch["image"].to(args.device), return_target=True)
+            solver.update(features, target)
+        if solver.count != len(manifest["fit_ids"]):
+            raise ValueError("Ridge sample count differs from the fit manifest")
+        model = RidgeEarlyExit(clip, solver.solve(), manifest=manifest, ridge_lambda=args.ridge_lambda)
+        model.save(checkpoint)
 
 
 if __name__ == "__main__":

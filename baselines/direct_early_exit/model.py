@@ -7,9 +7,7 @@ from CLIPs import CLIPAdapter
 
 class DirectEarlyExit:
     def __init__(self, clip: CLIPAdapter):
-        self.extractor = BlockFeatureExtractor(clip)
-        if not self.extractor.is_vit:
-            raise ValueError("Direct Early Exit requires openai_vit_L_14")
+        self.extractor = BlockFeatureExtractor(clip, vit_only=True)
         self.visual = clip.visual
 
     @torch.no_grad()

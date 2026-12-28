@@ -11,23 +11,11 @@ from .solver import validate_penalty
 def _architecture(extractor):
     clip = extractor.clip
     return {
-        "clip": clip.backend_name if extractor.is_vit else "openai_rn50",
+        "clip": clip.backend_name,
         "input_resolution": clip.input_resolution,
         "dimensions": list(extractor.dimensions.items()),
         "output_dim": extractor.output_dim,
     }
-
-
-def _validate_sampling(manifest):
-    if (type(manifest.get("seed")) is not int or type(manifest.get("samples")) is not int
-            or manifest["samples"] < len(manifest["fit_ids"])):
-        raise ValueError("Invalid Ridge manifest seed or sample limit")
-    fraction = manifest.get("holdout_fraction")
-    if manifest["fit_split"] == "val":
-        if not isinstance(fraction, float) or not 0 < fraction < 1:
-            raise ValueError("Invalid Ridge holdout fraction")
-    elif fraction is not None:
-        raise ValueError("Independent Ridge training split cannot have a holdout fraction")
 
 
 def _parameter(tensor, shape, device, block):
@@ -43,7 +31,7 @@ def _parameter(tensor, shape, device, block):
 class RidgeEarlyExit:
     def __init__(self, clip: CLIPAdapter, heads, *, manifest: dict, ridge_lambda: float):
         validate_penalty(ridge_lambda)
-        _validate_sampling(manifest)
+        validate_manifest(manifest)
         self.extractor = BlockFeatureExtractor(clip)
         dims = self.extractor.dimensions
         output = self.extractor.output_dim
@@ -84,8 +72,10 @@ class RidgeEarlyExit:
             if saved.get(key) != expected:
                 raise ValueError(f"Ridge checkpoint mismatch: expected {key}={expected}")
         manifest = saved.get("manifest")
-        validate_manifest(manifest, dataset)
+        if not isinstance(manifest, dict) or manifest.get("dataset") != dataset:
+            raise ValueError(f"Invalid Ridge checkpoint manifest for {dataset}")
+        model = cls(clip, saved.get("heads"), manifest=manifest,
+                    ridge_lambda=saved.get("ridge_lambda"))
         if type(saved.get("fit_samples")) is not int or saved["fit_samples"] != len(manifest["fit_ids"]):
             raise ValueError("Ridge fit sample count does not match the manifest")
-        return cls(clip, saved.get("heads"), manifest=manifest,
-                   ridge_lambda=saved.get("ridge_lambda"))
+        return model

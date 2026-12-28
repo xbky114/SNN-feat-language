@@ -2,6 +2,7 @@
 from __future__ import annotations
 import json
 from io import BytesIO
+from os.path import basename, isabs, normpath, realpath, relpath
 from pathlib import Path
 from PIL import Image
 from torch import Generator
@@ -26,6 +27,7 @@ def clip_preprocess(image_size=224):
 class HierarchyDataLoader(Dataset):
     """Shared three-level labels, parent relationships and image preprocessing."""
     levels = ("basic", "subordinate", "fine_grained")
+    has_train_split = True
 
     def __init__(self, root, *, image_size, annotations, names, hierarchy=None):
         self.root = Path(root).expanduser()
@@ -53,6 +55,17 @@ class HierarchyDataLoader(Dataset):
 
     def __len__(self):
         return len(self.samples)
+
+    def image_id(self, index):
+        path = self.samples[index][0]
+        return relpath(path, self.root) if isabs(path) else normpath(path)
+
+    def resolve_image_ids(self, ids):
+        """Resolve only selected IDs, keeping the serialized paths portable."""
+        return (realpath(self.root / name) for name in ids)
+
+    def fine_class(self, index):
+        return self.samples[index][-1]
 
     def _load_image(self, index):
         with Image.open(self.root / self.samples[index][0]) as image:
@@ -135,6 +148,17 @@ class INAT21_Adapter(HierarchyDataLoader):
 
 class CUB_Adapter(HierarchyDataLoader):
     """CUB-F evaluation: split folders, original CUB images, or HF Parquet."""
+    has_train_split = False
+
+    def image_id(self, index):
+        # Parquet, test/ and images/ share unique filenames.
+        return basename(self.samples[index][0])
+
+    def resolve_image_ids(self, ids):
+        if self._parquet_locations is not None:
+            return iter(ids)
+        paths = {basename(path): path for path, *_ in self.samples}
+        return super().resolve_image_ids(paths[name] for name in ids)
 
     def __init__(self, root, *, split="val", image_size=224, metadata_dir=_METADATA,
                  names_file=_CUB_NAMES):

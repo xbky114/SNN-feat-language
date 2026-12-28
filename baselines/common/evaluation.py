@@ -2,20 +2,22 @@
 
 import argparse
 import json
+from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import torch
 
 from CLIPs import get_clip
 from dataloader import DATASETS
+from .features import supported_backends
 from .metrics import SemanticMetrics
 from .splits import evaluation_loader
 
 
 def make_parser(description, *, fit=False, vit_only=False):
     parser = argparse.ArgumentParser(description=description)
-    models = ["openai_vit_L_14"] if vit_only else ["openai_rn50", "openai_vit_L_14"]
-    parser.add_argument("--clip", required=True, choices=models)
+    parser.add_argument("--clip", required=True, choices=supported_backends(vit_only=vit_only))
     parser.add_argument("--dataset", required=True, choices=DATASETS)
     parser.add_argument("--data", required=True, type=Path)
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
@@ -35,6 +37,18 @@ def load_clip(args):
     return get_clip(args.clip, device=args.device).eval().requires_grad_(False)
 
 
+@contextmanager
+def staged_outputs(*paths):
+    """Publish related files only after the run and all writes have succeeded."""
+    directory = paths[0].parent
+    directory.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=directory) as temp:
+        staged = [Path(temp) / path.name for path in paths]
+        yield staged
+        for source, destination in zip(staged, paths):
+            source.replace(destination)
+
+
 class Evaluation:
     def __init__(self, args, clip, method, axis, *, manifest=None, config=None):
         self.device = args.device
@@ -48,7 +62,7 @@ class Evaluation:
         self.log.write_text(f"{method} clip={args.clip} dataset={args.dataset}\n")
         settings = {**vars(args), **self.info, "input_resolution": clip.input_resolution,
                     "split": split or "val", **(config or {})}
-        (self.output / "config.json").write_text(json.dumps(settings, indent=2, default=str) + "\n")
+        self.config = json.dumps(settings, indent=2, default=str) + "\n"
 
     @torch.no_grad()
     def run(self, predict):
@@ -73,5 +87,7 @@ class Evaluation:
         with self.log.open("a") as log:
             for row in rows:
                 print(json.dumps(row), file=log)
-        (self.output / "metrics.json").write_text(json.dumps(summary, indent=2, allow_nan=False) + "\n")
+        with staged_outputs(self.output / "metrics.json", self.output / "config.json") as (metrics, config):
+            metrics.write_text(json.dumps(summary, indent=2, allow_nan=False) + "\n")
+            config.write_text(self.config)
         return summary

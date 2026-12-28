@@ -20,8 +20,7 @@ def count_full_flops(clip: CLIPAdapter) -> dict[str, int]:
     """Use eval_ann_flops' visual tower, which excludes RN50 attention pooling."""
     extractor = BlockFeatureExtractor(clip)
     total = count_ann_flops(clip.visual.eval(), _image(clip))
-    head = clip.visual.proj.numel() if extractor.is_vit else 0
-    return _counts(total - head, head)
+    return _counts(total - extractor.head_flops, extractor.head_flops)
 
 
 def count_exit_flops(clip: CLIPAdapter) -> dict[int, dict[str, int]]:
