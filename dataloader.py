@@ -27,7 +27,6 @@ def clip_preprocess(image_size=224):
 class HierarchyDataLoader(Dataset):
     """Shared three-level labels, parent relationships and image preprocessing."""
     levels = ("basic", "subordinate", "fine_grained")
-    has_train_split = True
 
     def __init__(self, root, *, image_size, annotations, names, hierarchy=None):
         self.root = Path(root).expanduser()
@@ -78,7 +77,7 @@ class HierarchyDataLoader(Dataset):
 
 
 class IMNET_3L_Adapter(HierarchyDataLoader):
-    """ImageNet-3L validation samples with fixed semantic string labels."""
+    """ImageNet-3L train and validation samples with fixed semantic string labels."""
 
     def __init__(self, root, *, split="val", image_size=224, metadata_dir=_METADATA):
         metadata = Path(metadata_dir)
@@ -147,11 +146,10 @@ class INAT21_Adapter(HierarchyDataLoader):
 
 
 class CUB_Adapter(HierarchyDataLoader):
-    """CUB-F evaluation: split folders, original CUB images, or HF Parquet."""
-    has_train_split = False
+    """CUB-F train/test images from split folders, the original archive or Parquet."""
 
     def image_id(self, index):
-        # Parquet, test/ and images/ share unique filenames.
+        # CUB filenames are unique across splits and independent of the storage layout.
         return basename(self.samples[index][0])
 
     def resolve_image_ids(self, ids):
@@ -162,9 +160,12 @@ class CUB_Adapter(HierarchyDataLoader):
 
     def __init__(self, root, *, split="val", image_size=224, metadata_dir=_METADATA,
                  names_file=_CUB_NAMES):
-        if split not in ("val", "test"):
-            raise ValueError("CUB-F currently supports evaluation only (val/test)")
-        annotations = _read_annotations(Path(metadata_dir) / "cub-Real-val.txt")
+        if split not in ("train", "val", "test"):
+            raise ValueError("CUB-F supports train, val or test")
+        # FreeGrainLearning calls the official CUB test split 'val'.
+        folder = "train" if split == "train" else "test"
+        annotation_split = "train" if split == "train" else "val"
+        annotations = _read_annotations(Path(metadata_dir) / f"cub-Real-{annotation_split}.txt")
         fine_names = {ids[2]: Path(path).parent.name.split(".", 1)[1].replace("_", " ")
                       for path, ids in annotations}
         metadata = json.loads(Path(names_file).read_text())
@@ -188,16 +189,16 @@ class CUB_Adapter(HierarchyDataLoader):
                          names=(*names, fine_names))
         self._parquet_locations = None
         self._cached_group = None
-        if (self.root / "test").is_dir():
+        if (self.root / folder).is_dir():
             return
         for image_root in (self.root / "images", self.root / "CUB_200_2011" / "images"):
             if image_root.is_dir():
-                self.samples = [(str(image_root.relative_to(self.root) / Path(path).relative_to("test")), *labels)
+                self.samples = [(str(image_root.relative_to(self.root) / Path(path).relative_to(folder)), *labels)
                                 for path, *labels in self.samples]
                 return
-        shards = sorted((self.root / "data").glob("test-*.parquet"))
+        shards = sorted((self.root / "data").glob(f"{folder}-*.parquet"))
         if not shards:
-            raise FileNotFoundError(f"No CUB test images or data/test-*.parquet found in {self.root}")
+            raise FileNotFoundError(f"No CUB {folder} images or data/{folder}-*.parquet found in {self.root}")
         try:
             import pyarrow.parquet as pq
         except ImportError as exc:

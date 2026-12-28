@@ -5,8 +5,7 @@ from pathlib import Path
 import torch
 from CLIPs import get_clip
 from clip_with_snn_visual import CLIPWithSNNVisual
-from baselines.common.splits import evaluation_loader
-from dataloader import DATASETS
+from dataloader import DATASETS, build_dataloader
 from prompt import build_vanilla_prompt, encode_enriched_prompts
 from to_snn.prototype import SNNArtifact
 from to_snn.coding import CODING
@@ -69,7 +68,6 @@ def main():
     parser.add_argument('--device', default='cuda' if torch.cuda.is_available() else 'cpu')
     parser.add_argument('--print-interval', type=int, default=20)
     parser.add_argument("--enriched-prompt", action="store_true")
-    parser.add_argument("--manifest", type=Path, help="Evaluate on a saved Ridge split")
     args = parser.parse_args()
     if args.T < 1:
         parser.error('--T must be positive')
@@ -77,7 +75,8 @@ def main():
     output_dir.mkdir(parents=True, exist_ok=True)
     ann = get_clip(args.clip, device=args.device)
     model = CLIPWithSNNVisual(ann, SNNArtifact.load(args.snn, map_location=args.device), _coding(args.coding))
-    loader, _ = evaluation_loader(args, model.input_resolution, shuffle=True)
+    loader = build_dataloader(args.dataset, args.data, batch_size=args.batch_size,
+                              image_size=model.input_resolution, num_workers=args.workers)
     with (output_dir / 'evaluation.log').open('w') as log:
         summary = evaluate(model, loader, args.device, args.T, args.print_interval,
                            log, enriched_prompt=args.enriched_prompt)

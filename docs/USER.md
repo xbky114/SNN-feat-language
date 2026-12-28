@@ -110,6 +110,8 @@ ANN 的指标在 JSON 顶层。SNN 的 `per_timestep` 从第 1 步开始，`fina
 | `inat` | `data/inat21` | 保留分类目录名，另备 `data/metadata/inat21_names.json` |
 | `cub` | `data/cub` | 依次查找 `test/`、`images/`、`CUB_200_2011/images/` 或 `data/test-*.parquet`，另备 `data/metadata/cub_names.json` |
 
+[拟合 Ridge](../baselines/README.md#从训练集抽样拟合-ridge) 还需准备对应的训练清单和训练图片。CUB 支持与 `test/` 并列的 `train/`、包含全部图片的原始 `images/` 目录或 `data/train-*.parquet`。
+
 两份名称表未纳入 Git。请从项目环境复制与标注 ID 匹配的文件，两者都要求 `schema_version=1`。若使用 CUB 的 Parquet 文件，另执行 `python -m pip install pyarrow`。
 
 ### 命令行
